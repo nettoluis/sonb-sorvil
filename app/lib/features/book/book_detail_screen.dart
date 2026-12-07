@@ -447,11 +447,12 @@ class _EbookButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final hash = entry?.ebookHash;
-    final path = hash == null ? null : ref.watch(ebookFileProvider(hash)).value;
-    if (path != null) {
+    final file = hash == null ? null : ref.watch(ebookFileProvider(hash));
+    final path = file?.value;
+    if (path != null || (file?.isLoading ?? false)) {
       return OutlinedButton.icon(
         key: const Key('open-ebook'),
-        onPressed: () => context.push(Routes.reader(bookId)),
+        onPressed: path == null ? null : () => context.push(Routes.reader(bookId)),
         icon: const Icon(Icons.chrome_reader_mode_outlined),
         label: const Text('Abrir e-book'),
       );
