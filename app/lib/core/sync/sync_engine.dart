@@ -1,0 +1,244 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:drift/drift.dart';
+import 'package:meta/meta.dart';
+
+import '../../data/local_writer.dart';
+import '../api/apis.dart';
+import '../api/models.dart';
+import '../clock.dart';
+import '../db/database.dart';
+import '../hlc.dart';
+import '../ids.dart';
+import 'sync_tables.dart';
+
+class SyncReport {
+  int requests = 0;
+  int pushed = 0;
+  int pulled = 0;
+  int conflicts = 0;
+
+  @override
+  String toString() => 'SyncReport(requests: $requests, pushed: $pushed, pulled: $pulled, conflicts: $conflicts)';
+}
+
+class _Batch {
+  _Batch(this.rows);
+  final List<PushRow> rows;
+
+  SyncChanges get changes {
+    final c = SyncChanges();
+    for (final r in rows) {
+      c[r.table].add(r.json);
+    }
+    return c;
+  }
+
+  int? pushedModifiedAt(String table, String id) {
+    for (final r in rows) {
+      if (r.table == table && r.id == id) return r.modifiedAt;
+    }
+    return null;
+  }
+}
+
+/// Client side of `POST /v1/sync` (docs/api.md "Cliente").
+///
+/// Pure Dart: construct it with any [SyncApi] (fake or dio-based) and any drift
+/// executor, e.g. `AppDatabase(NativeDatabase.memory())` in a VM test.
+class SyncEngine {
+  SyncEngine({
+    required this.db,
+    required this.api,
+    required this.hlc,
+    required this.userId,
+    this.clock = const SystemClock(),
+    this.maxBatch = 500,
+  }) : tables = SyncTables(db);
+
+  final AppDatabase db;
+  final SyncApi api;
+  final Hlc hlc;
+  final String userId;
+  final Clock clock;
+  final int maxBatch;
+  final SyncTables tables;
+
+  /// Test hook: runs inside each response's transaction, right before commit.
+  @visibleForTesting
+  Future<void> Function()? debugBeforeCommit;
+
+  Future<SyncReport>? _inFlight;
+  bool _createdLocalChanges = false;
+
+  bool get isRunning => _inFlight != null;
+
+  /// Single-flight: concurrent callers share the running sync.
+  Future<SyncReport> sync() => _inFlight ??= _run().whenComplete(() => _inFlight = null);
+
+  Future<SyncReport> _run() async {
+    final report = SyncReport();
+    // Conflict resolution (ISBN repoint) creates new local changes; push them in
+    // another round of the same run. Bounded to avoid ping-pong.
+    for (var round = 0; round < 4; round++) {
+      _createdLocalChanges = false;
+      final batches = await _collectBatches();
+      if (batches.isEmpty) batches.add(_Batch(const []));
+      var resp = await _exchange(batches.first, report);
+      for (final b in batches.skip(1)) {
+        resp = await _exchange(b, report);
+      }
+      while (resp.hasMore) {
+        resp = await _exchange(_Batch(const []), report);
+      }
+      if (!_createdLocalChanges) break;
+    }
+    await db.updateSyncState(SyncStateCompanion(lastSyncAt: Value(clock.nowMs())));
+    return report;
+  }
+
+  /// All dirty rows, books first, split into requests of at most [maxBatch] rows.
+  Future<List<_Batch>> _collectBatches() async {
+    final rows = <PushRow>[];
+    for (final t in tables.ordered) {
+      rows.addAll(await t.dirtyRows());
+    }
+    return [
+      for (var i = 0; i < rows.length; i += maxBatch)
+        _Batch(rows.sublist(i, math.min(i + maxBatch, rows.length))),
+    ];
+  }
+
+  Future<SyncResponse> _exchange(_Batch batch, SyncReport report) async {
+    final state = await db.getSyncState();
+    final resp = await api.sync(SyncRequest(cursor: state.cursor, changes: batch.changes));
+    report
+      ..requests += 1
+      ..pushed += batch.rows.length
+      ..pulled += resp.changes.length
+      ..conflicts += resp.conflicts.length;
+
+    // Everything from one response is applied atomically, cursor included: the
+    // cursor only moves forward if the local transaction commits.
+    await db.transaction(() async {
+      await hlc.observe(resp.serverTime);
+
+      final conflicted = {for (final c in resp.conflicts) '${c.table}/${c.id}'};
+      for (final r in batch.rows) {
+        if (!conflicted.contains('${r.table}/${r.id}')) {
+          await tables.byName(r.table)!.clearDirtyIf(r.id, r.modifiedAt);
+        }
+      }
+
+      // Plain conflicts first; ISBN repoints last so they can re-dirty rows that a
+      // `missing_book` conflict of the same batch just marked as failed.
+      final ordered = [
+        ...resp.conflicts.where((c) => c.reason != 'isbn_exists'),
+        ...resp.conflicts.where((c) => c.reason == 'isbn_exists'),
+      ];
+      for (final c in ordered) {
+        await _resolveConflict(c, batch);
+      }
+
+      for (final table in SyncTableName.all) {
+        final adapter = tables.byName(table)!;
+        for (final row in resp.changes[table]) {
+          await _applyRemote(adapter, row);
+        }
+      }
+
+      await db.updateSyncState(SyncStateCompanion(cursor: Value(math.max(state.cursor, resp.cursor))));
+      await debugBeforeCommit?.call();
+    });
+    return resp;
+  }
+
+  /// Pull rule: apply if there is no local row, or it is clean, or the remote is newer.
+  Future<void> _applyRemote(SyncTableAdapter<SyncColumns, Object?> adapter, JsonMap row) async {
+    final id = row['id'] as String;
+    final remoteMod = jsonInt(row['modified_at']);
+    await hlc.observe(remoteMod);
+    final local = await adapter.meta(id);
+    if (local == null || !local.dirty || remoteMod > local.modifiedAt) {
+      await adapter.upsertRemote(row);
+    }
+  }
+
+  Future<void> _resolveConflict(SyncConflict c, _Batch batch) async {
+    final adapter = tables.byName(c.table);
+    if (adapter == null) return;
+    final serverRow = c.serverRow;
+    if (serverRow != null) await hlc.observe(jsonInt(serverRow['modified_at']));
+
+    if (c.reason == 'isbn_exists' && c.table == SyncTableName.books && c.canonicalId != null) {
+      final canonical = c.canonicalId!;
+      if (serverRow != null && serverRow['id'] == canonical) {
+        await _applyRemote(tables.books, serverRow);
+      }
+      if (canonical != c.id) {
+        await _repointDuplicateBook(c.id, canonical);
+        _createdLocalChanges = true;
+      }
+      return;
+    }
+
+    final local = await adapter.meta(c.id);
+    final pushedMod = batch.pushedModifiedAt(c.table, c.id);
+    // If the user edited the row while the request was in flight, keep that newer
+    // edit dirty: it is pushed (and judged) on the next round.
+    final unchanged = local != null && local.modifiedAt == pushedMod;
+
+    if (serverRow != null) {
+      if (local == null || unchanged) await adapter.upsertRemote(serverRow);
+      return;
+    }
+    if (local == null) return;
+    if (local.deleted && c.reason == 'missing_book') {
+      // A deletion of something the server never had: nothing to sync.
+      await adapter.forget(c.id);
+      return;
+    }
+    await adapter.setSyncError(c.id, c.reason, clearDirty: unchanged);
+  }
+
+  /// `isbn_exists`: move everything from the duplicate book to the canonical one.
+  Future<void> _repointDuplicateBook(String dupId, String canonicalId) async {
+    final tx = LocalTx(db, hlc);
+    final shelf = await (db.select(db.userBooks)
+          ..where((t) => t.bookId.equals(dupId) & t.deleted.equals(false)))
+        .get();
+    for (final old in shelf) {
+      final newId = userBookId(userId, canonicalId);
+      final existing = await (db.select(db.userBooks)..where((t) => t.id.equals(newId))).getSingleOrNull();
+      if (existing == null || old.modifiedAt > existing.modifiedAt) {
+        await tx.putUserBook(
+          old.toCompanion(true).copyWith(id: Value(newId), bookId: Value(canonicalId), deleted: const Value(false)),
+        );
+      } else {
+        await tx.putUserBook(existing.toCompanion(true));
+      }
+      await tx.putUserBook(old.toCompanion(true).copyWith(deleted: const Value(true)));
+    }
+    final sessions = await (db.select(db.readingSessions)..where((t) => t.bookId.equals(dupId))).get();
+    for (final s in sessions) {
+      await tx.putSession(s.toCompanion(true).copyWith(bookId: Value(canonicalId)));
+    }
+    await (db.delete(db.books)..where((t) => t.id.equals(dupId))).go();
+  }
+
+  /// Re-queues rows the server rejected (after the user fixed the cause).
+  Future<int> retryFailedRows() async {
+    var n = 0;
+    await db.transaction(() async {
+      final tx = LocalTx(db, hlc);
+      for (final t in tables.ordered) {
+        for (final id in await t.idsWithSyncError()) {
+          await tx.touch(t.name, id);
+          n++;
+        }
+      }
+    });
+    return n;
+  }
+}
