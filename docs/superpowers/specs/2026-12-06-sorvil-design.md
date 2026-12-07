@@ -89,7 +89,7 @@ sonb-sorvil/
 | GET | `/health` | → `{ok:true, version}` |
 | POST | `/v1/auth/register` | `{email, password(≥8), display_name, invite_code?}` → 201 `AuthResponse` · 403 `invalid_invite` se `REGISTRATION_CODE` estiver definido e não bater · 409 `email_taken` |
 | POST | `/v1/auth/login` | `{email, password}` → `AuthResponse` · 401 `invalid_credentials` (máx. 10 tentativas/min por IP do socket + email → 429) |
-| POST | `/v1/auth/refresh` | `{refresh_token}` → `AuthResponse`. Com rotação: reusar um token revogado revoga a família inteira (401) |
+| POST | `/v1/auth/refresh` | `{refresh_token}` → `AuthResponse`. Com rotação: reusar um token revogado revoga a família inteira (401 `invalid_refresh_token`), **exceto** na janela de 60 s após a rotação enquanto o sucessor ainda não foi usado (resposta perdida na rede): aí gira de novo na mesma família e invalida o sucessor não usado |
 | POST | `/v1/auth/logout` | `{refresh_token}` → 204 |
 | GET | `/v1/me` | → `User` |
 | POST | `/v1/sync` | `SyncRequest` → `SyncResponse` |

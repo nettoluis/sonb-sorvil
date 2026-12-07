@@ -27,6 +27,10 @@ pub const NULL_INDEX: u32 = u32::MAX;
 
 /// Upper bound on index data records (and CNCX records) read for one index.
 const MAX_INDEX_RECORDS: u32 = 4096;
+/// IDXT offsets are u16, so one data record cannot address more entries than this.
+const MAX_ENTRIES_PER_RECORD: usize = u16::MAX as usize;
+/// Total entries across an index (real books have at most a few thousand).
+const MAX_INDEX_ENTRIES: usize = 500_000;
 
 /// Decoded INDX header (the fields used by the reader).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -261,6 +265,9 @@ pub fn parse_data_record(record: &[u8], tagx: &Tagx) -> Result<Vec<IndexEntry>, 
         return Err(malformed("missing IDXT"));
     }
     let count = header.count as usize;
+    if count > MAX_ENTRIES_PER_RECORD {
+        return Err(ReaderError::TooLarge);
+    }
     let mut offsets = Vec::with_capacity(count.min(record.len() / 2) + 1);
     for j in 0..count {
         let Some(off) = be_u16(record, idxt + 4 + 2 * j) else {
@@ -310,6 +317,9 @@ pub fn read_index(
     for i in 1..=count {
         let data = record(first.saturating_add(i))?;
         entries.extend(parse_data_record(&data, &tagx)?);
+        if entries.len() > MAX_INDEX_ENTRIES {
+            return Err(ReaderError::TooLarge);
+        }
     }
     let mut cncx = Vec::new();
     for k in 0..header.ncncx.min(MAX_INDEX_RECORDS) as usize {
@@ -328,6 +338,26 @@ pub fn read_index(
 
 #[cfg(test)]
 mod tests {
+    /// A data record whose IDXT claims more entries than u16 offsets can address
+    /// must be rejected before allocating per-entry storage (hostile-input cost).
+    #[test]
+    fn data_record_with_too_many_entries_is_rejected() {
+        let count: u32 = 70_000;
+        let idxt_start: u32 = 64;
+        let mut rec = vec![0u8; idxt_start as usize];
+        rec[..4].copy_from_slice(b"INDX");
+        rec[4..8].copy_from_slice(&idxt_start.to_be_bytes()); // header_len
+        rec[20..24].copy_from_slice(&idxt_start.to_be_bytes());
+        rec[24..28].copy_from_slice(&count.to_be_bytes());
+        rec.extend_from_slice(b"IDXT");
+        rec.extend(std::iter::repeat_n([0u8, 8u8], count as usize).flatten());
+        let mut tagx = b"TAGX".to_vec();
+        tagx.extend_from_slice(&12u32.to_be_bytes());
+        tagx.extend_from_slice(&1u32.to_be_bytes());
+        let tagx = Tagx::parse(&tagx).expect("tagx");
+        assert!(parse_data_record(&rec, &tagx).is_err());
+    }
+
     use super::*;
 
     #[test]
