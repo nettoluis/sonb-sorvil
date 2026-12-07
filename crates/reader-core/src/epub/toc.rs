@@ -185,7 +185,11 @@ pub(crate) fn parse_ncx(xml: &str) -> Vec<NavEntry> {
                     .find(|n| n.is_element() && n.tag_name().name() == "text")
             })
             .map(|t| {
-                let raw: String = t.descendants().filter_map(|d| d.text()).collect();
+                let raw: String = t
+                    .descendants()
+                    .filter(|d| d.is_text())
+                    .filter_map(|d| d.text())
+                    .collect();
                 collapse_ws(&raw)
             })
             .unwrap_or_default();

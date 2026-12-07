@@ -97,17 +97,49 @@ pub(crate) fn collapse_ws(s: &str) -> String {
 
 /// Removes `<...>` tags from a metadata string (descriptions often embed HTML) and collapses whitespace.
 pub(crate) fn strip_tags(s: &str) -> String {
+    const BREAKING: &[&str] = &[
+        "p",
+        "br",
+        "div",
+        "li",
+        "ul",
+        "ol",
+        "tr",
+        "td",
+        "th",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "blockquote",
+        "hr",
+        "table",
+    ];
     let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
+    let mut tag: Option<String> = None;
     for c in s.chars() {
-        match c {
-            '<' => {
-                in_tag = true;
-                out.push(' ');
+        match (&mut tag, c) {
+            (None, '<') => tag = Some(String::new()),
+            (Some(name), '>') => {
+                let name = name
+                    .trim_start_matches('/')
+                    .split(|c: char| c.is_whitespace() || c == '/')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if BREAKING.contains(&name.as_str()) {
+                    out.push(' ');
+                }
+                tag = None;
             }
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
+            (Some(name), c) => {
+                if name.len() < 16 {
+                    name.push(c);
+                }
+            }
+            (None, c) => out.push(c),
         }
     }
     collapse_ws(&out)
@@ -185,6 +217,14 @@ mod tests {
         assert_eq!(external_link("mailto:a@b"), Some(Some("mailto:a@b".into())));
         assert_eq!(external_link("javascript:x"), Some(None));
         assert_eq!(external_link("ch1.xhtml#x"), None);
+    }
+
+    #[test]
+    fn tags_stripped_without_breaking_words() {
+        assert_eq!(
+            strip_tags("<p>A <i>word</i>.</p><p>B<br/>C</p>"),
+            "A word. B C"
+        );
     }
 
     #[test]
