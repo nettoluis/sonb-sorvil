@@ -24,7 +24,10 @@ class StreakInfo {
 
 bool _counts(Map<String, int> pages, String day) => (pages[day] ?? 0) > 0;
 
-StreakInfo computeStreak(Map<String, int> pagesByDate, {required String today}) {
+StreakInfo computeStreak(
+  Map<String, int> pagesByDate, {
+  required String today,
+}) {
   final readToday = _counts(pagesByDate, today);
   var day = readToday ? today : addDays(today, -1);
   var current = 0;
@@ -40,8 +43,13 @@ StreakInfo computeStreak(Map<String, int> pagesByDate, {required String today}) 
 }
 
 int longestStreak(Map<String, int> pagesByDate) {
-  final days = pagesByDate.entries.where((e) => e.value > 0).map((e) => e.key).toList()
-    ..sort();
+  // Synced dates are not validated by the server: skip anything that isn't yyyy-MM-dd.
+  final days =
+      pagesByDate.entries
+          .where((e) => e.value > 0 && tryParseDay(e.key) != null)
+          .map((e) => e.key)
+          .toList()
+        ..sort();
   var best = 0;
   var run = 0;
   String? prev;
@@ -61,8 +69,11 @@ class GoalProgress {
   bool get reached => goal > 0 && pages >= goal;
 }
 
-GoalProgress goalProgress(Map<String, int> pagesByDate, {required String today, required int goal}) =>
-    GoalProgress(pagesByDate[today] ?? 0, goal);
+GoalProgress goalProgress(
+  Map<String, int> pagesByDate, {
+  required String today,
+  required int goal,
+}) => GoalProgress(pagesByDate[today] ?? 0, goal);
 
 class HeatDay {
   const HeatDay(this.date, this.pages, {this.isFuture = false});
@@ -73,7 +84,11 @@ class HeatDay {
 
 /// [weeks] Monday-first columns ending with the current week; 7 cells per column,
 /// column-major (index = week * 7 + weekday). Days after [today] are flagged future.
-List<HeatDay> heatmap(Map<String, int> pagesByDate, {required String today, int weeks = 12}) {
+List<HeatDay> heatmap(
+  Map<String, int> pagesByDate, {
+  required String today,
+  int weeks = 12,
+}) {
   final weekday = parseDay(today).weekday; // 1 = Monday
   final start = addDays(today, -(weekday - 1) - 7 * (weeks - 1));
   return List.generate(weeks * 7, (i) {

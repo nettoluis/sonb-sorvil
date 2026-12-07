@@ -30,13 +30,16 @@ void main() {
     expect(s.current, 0);
     expect(s.alive, isFalse);
     // Days with 0 pages do not count either.
-    final s2 = computeStreak({'2026-12-03': 0, '2026-12-04': 0}, today: '2026-12-04');
+    final s2 = computeStreak({
+      '2026-12-03': 0,
+      '2026-12-04': 0,
+    }, today: '2026-12-04');
     expect(s2.current, 0);
     // Month and year boundaries are consecutive days.
-    final s3 = computeStreak(
-      {'2025-12-31': 1, '2026-01-01': 1},
-      today: '2026-01-01',
-    );
+    final s3 = computeStreak({
+      '2025-12-31': 1,
+      '2026-01-01': 1,
+    }, today: '2026-01-01');
     expect(s3.current, 2);
   });
 
@@ -85,5 +88,17 @@ void main() {
     expect(mid.last.date, '2026-12-06');
     expect(mid.last.isFuture, isTrue);
     expect(mid.firstWhere((d) => d.date == '2026-12-01').pages, 30);
+  });
+
+  test('longest_streak_ignores_malformed_dates', () {
+    final pages = {
+      '2026-12-01': 5,
+      '2026-12-02': 3,
+      'lixo': 9,
+      '2026-13-40': 2,
+      '2026-12-03': 1,
+    };
+    expect(longestStreak(pages), 3);
+    expect(computeStreak(pages, today: '2026-12-03').current, 3);
   });
 }
