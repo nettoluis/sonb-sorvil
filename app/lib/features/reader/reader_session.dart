@@ -1,17 +1,20 @@
 /// Automatic reading sessions (docs/api.md "Sequência e páginas" → Leitor): on exit
 /// or pause, `pages = round(Δprogress × page_count)`; without `page_count`, the
 /// reader's virtual pages turned forward. Recorded only when `pages > 0`.
+///
+/// Δprogress is the sum of the progress moved by page turns only: jumps (slider,
+/// TOC, internal links) are navigation, not reading, so they neither add the
+/// pages jumped over nor drop what was read before them.
 library;
 
-/// Pages read between two progress values (pure rule).
+/// Pages read for [progressRead] (Σ Δprogress of page turns; pure rule).
 int readerSessionPages({
-  required double progressAtOpen,
-  required double progressNow,
+  required double progressRead,
   int? pageCount,
   required int virtualPagesForward,
 }) {
   if (pageCount != null && pageCount > 0) {
-    return ((progressNow - progressAtOpen) * pageCount).round();
+    return (progressRead * pageCount).round();
   }
   return virtualPagesForward;
 }
@@ -42,12 +45,14 @@ class ReaderCheckpoint {
   bool get recordsSession => pages > 0;
 }
 
-/// Tracks progress since the last recorded session: the baseline moves only when
-/// a session is recorded, so pause → resume → exit never counts a page twice and
-/// paging back then forward again does not inflate the count.
+/// Tracks reading since the last recorded session. Only page turns count, net:
+/// what was read carries over until a session is recorded, so pause → resume →
+/// exit never counts a page twice and paging back then forward again does not
+/// inflate the count. Jumps just move the position.
 class ReaderSessionTracker {
   ReaderSessionTracker({required double startProgress, required this.pageCount, DateTime Function()? now})
-    : _baseline = startProgress,
+    : _start = startProgress,
+      _at = startProgress,
       _lastCheckpoint = startProgress,
       _now = now ?? DateTime.now {
     _activeSince = _now();
@@ -55,20 +60,45 @@ class ReaderSessionTracker {
 
   final int? pageCount;
   final DateTime Function() _now;
-  double _baseline;
+
+  /// Where the pending session's reading began (its start page).
+  double _start;
+
+  /// The position after the last page turn (or [_start]).
+  double _at;
+
+  /// Σ (to − from) over the page turns of the pending session.
+  double _read = 0;
+  int _forward = 0;
+
+  /// The pending session is one run of pages (no jump after reading began).
+  bool _contiguous = true;
 
   /// Position at open / at the previous checkpoint (decides `current_page`).
   double _lastCheckpoint;
-  int _forward = 0;
   Duration _active = Duration.zero;
   DateTime? _activeSince;
 
-  double get baseline => _baseline;
   int get virtualPagesForward => _forward;
 
-  /// +1 for a page turned forward, -1 backward (jumps through the TOC / slider
-  /// are not page turns).
-  void pageTurned(int delta) => _forward += delta;
+  /// A page turn: [delta] +1 forward / -1 backward, moving the progress from
+  /// [from] to [to]. Jumps (TOC, slider, links) are not reported here.
+  void pageTurned(int delta, double from, double to) {
+    if (from != _at) _jumped(from);
+    _read += to - from;
+    _forward += delta;
+    _at = to;
+  }
+
+  /// The position moved without a page turn (to [to]).
+  void _jumped(double to) {
+    if (_read == 0 && _forward == 0) {
+      _start = to; // nothing read yet: the session starts here
+    } else {
+      _contiguous = false;
+    }
+    _at = to;
+  }
 
   /// The app went to the background: stop the reading clock.
   void pause() {
@@ -79,31 +109,31 @@ class ReaderSessionTracker {
 
   void resume() => _activeSince ??= _now();
 
-  /// Computes the checkpoint for [progressNow]; when it records a session the
-  /// baseline, page counter and clock restart from here.
+  /// Computes the checkpoint at [progressNow]; when it records a session the
+  /// page counters, start and clock restart from here.
   ReaderCheckpoint checkpoint(double progressNow) {
+    if (progressNow != _at) _jumped(progressNow);
     final pc = pageCount;
-    final pages = readerSessionPages(
-      progressAtOpen: _baseline,
-      progressNow: progressNow,
-      pageCount: pc,
-      virtualPagesForward: _forward,
-    );
+    final pages = readerSessionPages(progressRead: _read, pageCount: pc, virtualPagesForward: _forward);
     final since = _activeSince;
     final active = _active + (since == null ? Duration.zero : _now().difference(since));
     final known = pc != null && pc > 0;
+    final range = known && _contiguous;
     final cp = ReaderCheckpoint(
       pages: pages,
       progress: progressNow,
-      startPage: known ? (_baseline * pc).round() : null,
-      endPage: known ? (progressNow * pc).round() : null,
+      startPage: range ? (_start * pc).round() : null,
+      endPage: range ? (progressNow * pc).round() : null,
       currentPage: known && progressNow != _lastCheckpoint ? (progressNow * pc).round().clamp(0, pc) : null,
       durationSec: active.inSeconds > 0 ? active.inSeconds : null,
     );
     _lastCheckpoint = progressNow;
     if (cp.recordsSession) {
-      _baseline = progressNow;
+      _start = progressNow;
+      _at = progressNow;
+      _read = 0;
       _forward = 0;
+      _contiguous = true;
       _active = Duration.zero;
       if (_activeSince != null) _activeSince = _now();
     }

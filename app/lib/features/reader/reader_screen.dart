@@ -99,9 +99,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         doc: doc,
         charCounts: counts,
         initial: _savedLocator ?? ReaderLocator.start,
-        onPageTurn: (d) {
+        onPageTurn: (d, from, to) {
           _lastTurn = d;
-          _tracker?.pageTurned(d);
+          _tracker?.pageTurned(d, from, to);
         },
       )..addListener(_onChanged);
       setState(() => _c = c);
