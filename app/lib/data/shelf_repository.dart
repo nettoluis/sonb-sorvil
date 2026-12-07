@@ -14,9 +14,11 @@ class ShelfEntry {
   String get title => book?.title ?? 'Livro sincronizando…';
   int? get pageCount => book?.pageCount;
 
+  /// Pages read over the page count; without a page count, the e-book reader's
+  /// progress (if the book was read in the app).
   double? get progress {
     final total = book?.pageCount;
-    if (total == null || total <= 0) return null;
+    if (total == null || total <= 0) return entry.readerProgress?.clamp(0.0, 1.0);
     return (entry.currentPage / total).clamp(0.0, 1.0);
   }
 }

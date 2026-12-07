@@ -68,6 +68,8 @@ class ShelfTile extends StatelessWidget {
           Text(
             entry.pageCount != null
                 ? 'pág. ${e.currentPage} de ${entry.pageCount} · ${((p ?? 0) * 100).round()}%'
+                : p != null
+                ? 'e-book · ${(p * 100).floor()}%'
                 : 'pág. ${e.currentPage}',
             style: muted,
           ),

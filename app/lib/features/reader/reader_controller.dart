@@ -62,7 +62,6 @@ class ReaderController extends ChangeNotifier {
   int _page = 0;
   bool _ready = false;
   bool _disposed = false;
-  Object? _error;
 
   final _sections = <int, EbookSection>{}; // insertion-ordered (LRU-ish)
   final _sectionLoads = <int, Future<EbookSection>>{};
@@ -84,7 +83,6 @@ class ReaderController extends ChangeNotifier {
   /// being preserved across re-layouts (font change, rotation).
   ReaderLocator get locator => _anchor;
   bool get ready => _ready;
-  Object? get error => _error;
   LayoutSpec? get spec => _spec;
   int get sectionIndex => _section;
   int get pageIndex => _page;
@@ -99,8 +97,9 @@ class ReaderController extends ChangeNotifier {
   bool get atStart => _section == 0 && _page == 0;
   bool get atEnd => _section >= info.sectionCount - 1 && _page >= pagesInSection - 1;
 
-  /// Global progress 0..1 of [locator].
+  /// Global progress 0..1 of [locator]; 1 on the book's last page.
   double get progress {
+    if (_ready && atEnd && currentSection != null) return 1;
     final s = _sections[_anchor.section];
     final before = s == null ? 0 : charsBefore(s, _anchor.block, _anchor.offset);
     return globalProgress(charCounts, _anchor.section, before);
@@ -245,7 +244,6 @@ class ReaderController extends ChangeNotifier {
     _page = ps.pageFor(loc.block, loc.offset);
     _anchor = keepAnchor ? loc : ps.pages[_page].start;
     _ready = true;
-    _error = null;
     _changed();
     _stale.values.forEach(_bury);
     _stale.clear();
