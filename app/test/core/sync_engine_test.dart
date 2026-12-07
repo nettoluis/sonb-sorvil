@@ -367,6 +367,39 @@ void main() {
     expect(await dirtyCount(d), 0);
   });
 
+  test('repoint_after_pull_preserves_newer_remote_user_book', () async {
+    setUpDevice();
+    const isbn = '9780306406157';
+    final canonical = bookIdForIsbn(isbn);
+    server.seed('books', bookJson(canonical, 'Canônico', isbn13: isbn, createdBy: userB));
+    await d.engine.sync();
+
+    // 20:00 — offline, a manual book (random id) is shelved here.
+    final dup = await d.books.createBook(createdBy: userA, draft: const BookDraft(title: 'Duplicado', pageCount: 300));
+    await d.shelf.setStatus(userId: userA, bookId: dup, status: ReadingStatus.reading, today: '2026-12-06');
+    // 20:01 — another device finishes the canonical book (not pulled here yet).
+    final otherDeviceEdit = DateTime(2026, 12, 6, 20, 1).millisecondsSinceEpoch;
+    server.seed(
+      'user_books',
+      userBookJson(canonical, status: 'finished', page: 300, mod: otherDeviceEdit),
+      owner: userA,
+    );
+    // 20:02 — the manual book gets the canonical ISBN; then this device syncs.
+    d.clock.advance(const Duration(minutes: 2));
+    await d.books.updateBook(dup, const BookDraft(title: 'Duplicado', pageCount: 300, isbn13: isbn));
+
+    await d.engine.sync();
+
+    final merged = (await d.userBook(userBookId(userA, canonical)))!;
+    expect(merged.status, 'finished', reason: 'the newer remote entry (pulled in the same response) wins the merge');
+    expect(merged.currentPage, 300);
+    expect(server.row('user_books', userBookId(userA, canonical))!['status'], 'finished');
+    expect(server.row('user_books', userBookId(userA, canonical))!['current_page'], 300);
+    final old = await d.userBook(userBookId(userA, dup));
+    expect(old == null || old.deleted, isTrue);
+    expect(await dirtyCount(d), 0);
+  });
+
   test('isbn_exists_on_others_book_keeps_server_row', () async {
     setUpDevice();
     const isbn = '9780306406157';

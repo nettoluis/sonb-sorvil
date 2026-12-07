@@ -124,6 +124,7 @@ class SyncEngine {
     await db.transaction(() async {
       await hlc.observe(resp.serverTime);
 
+      // 1. Push acknowledged.
       final conflicted = {for (final c in resp.conflicts) '${c.table}/${c.id}'};
       for (final r in batch.rows) {
         if (!conflicted.contains('${r.table}/${r.id}')) {
@@ -131,21 +132,24 @@ class SyncEngine {
         }
       }
 
-      // Plain conflicts first; ISBN repoints last so they can re-dirty rows that a
-      // `missing_book` conflict of the same batch just marked as failed.
+      // 2. The pulled page, before any conflict handling: an ISBN repoint
+      // restamps rows with a fresh HLC, so it must merge against the newest
+      // remote rows (e.g. the canonical user_book edited on another device).
+      for (final table in SyncTableName.all) {
+        final adapter = tables.byName(table)!;
+        for (final row in resp.changes[table]) {
+          await _applyRemote(adapter, row);
+        }
+      }
+
+      // 3. Conflicts: plain ones first; ISBN repoints last so they can re-dirty
+      // rows that a `missing_book` conflict of the same batch just marked as failed.
       final ordered = [
         ...resp.conflicts.where((c) => c.reason != 'isbn_exists'),
         ...resp.conflicts.where((c) => c.reason == 'isbn_exists'),
       ];
       for (final c in ordered) {
         await _resolveConflict(c, batch);
-      }
-
-      for (final table in SyncTableName.all) {
-        final adapter = tables.byName(table)!;
-        for (final row in resp.changes[table]) {
-          await _applyRemote(adapter, row);
-        }
       }
 
       await db.updateSyncState(SyncStateCompanion(cursor: Value(math.max(state.cursor, resp.cursor))));
