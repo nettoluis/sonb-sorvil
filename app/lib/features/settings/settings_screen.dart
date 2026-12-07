@@ -1,9 +1,11 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/auth_controller.dart';
 import '../../app/providers.dart';
+import '../../app/router.dart';
 import '../../app/sync_controller.dart';
 import '../../core/dates.dart';
 import '../../src/rust/api/bridge.dart';
@@ -33,7 +35,9 @@ class SettingsScreen extends ConsumerWidget {
     final user = auth is LoggedIn ? auth.user : null;
     final server = auth is LoggedIn ? auth.serverUrl : '';
 
+    final paused = status.phase == SyncPhase.paused;
     final syncLine = switch (status.phase) {
+      SyncPhase.paused => sessionExpiredMessage,
       SyncPhase.syncing => 'Sincronizando…',
       SyncPhase.error => status.error ?? 'Erro ao sincronizar',
       SyncPhase.idle =>
@@ -58,14 +62,19 @@ class SettingsScreen extends ConsumerWidget {
           const _Group('Sincronização'),
           ListTile(
             leading: Icon(
-              status.phase == SyncPhase.error
-                  ? (status.offline ? Icons.cloud_off_outlined : Icons.sync_problem_outlined)
-                  : Icons.cloud_done_outlined,
+              switch (status.phase) {
+                SyncPhase.paused => Icons.lock_clock_outlined,
+                SyncPhase.error => status.offline ? Icons.cloud_off_outlined : Icons.sync_problem_outlined,
+                _ => Icons.cloud_done_outlined,
+              },
             ),
             title: Text(syncLine),
             subtitle: Text(
               pending == 0 ? 'Nenhuma alteração pendente' : '$pending ${pending == 1 ? 'alteração aguardando' : 'alterações aguardando'} envio',
             ),
+            trailing: paused
+                ? TextButton(onPressed: () => context.go(Routes.login), child: const Text('Entrar'))
+                : null,
           ),
           if (errors > 0)
             ListTile(
@@ -80,7 +89,7 @@ class SettingsScreen extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
             child: FilledButton.tonalIcon(
-              onPressed: status.phase == SyncPhase.syncing
+              onPressed: status.phase == SyncPhase.syncing || paused
                   ? null
                   : () => ref.read(syncControllerProvider.notifier).syncNow(),
               icon: const Icon(Icons.sync),

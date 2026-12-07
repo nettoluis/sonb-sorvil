@@ -76,18 +76,60 @@ void main() {
     expect(api.logouts, 1);
     expect(await bookCount(), 0, reason: 'logout wipes the local database');
 
-    // Expired session: local (possibly unsynced) data survives a re-login as the
-    // same user, but not a login as someone else.
+    await auth.login(serverUrl: '192.168.0.10:8080', email: 'bia', password: 'x');
+    expect(await bookCount(), 0);
+    expect((await db.getSyncState()).ownerUserId, 'id-bia');
+  });
+
+  test('relogin_same_user_keeps_dirty_rows', () async {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    final db = AppDatabase(NativeDatabase.memory());
+    final api = FakeAuthApi();
+    final store = MemoryTokenStore();
+    final c = ProviderContainer(
+      overrides: [
+        databaseProvider.overrideWithValue(db),
+        tokenStoreProvider.overrideWithValue(store),
+        apiClientProvider.overrideWithValue(null),
+        authApiFactoryProvider.overrideWithValue((_) => api),
+      ],
+    );
+    addTearDown(() async {
+      c.dispose();
+      await db.close();
+    });
+    final auth = c.read(authControllerProvider.notifier);
+    Future<int> bookCount() async => (await db.select(db.books).get()).length;
+    Future<int> dirtyCount() => db.watchDirtyCount().first;
+
     await auth.login(serverUrl: '192.168.0.10:8080', email: 'ana', password: 'x');
-    await addBook('Não sincronizado');
+    final user = c.read(currentUserProvider)!;
+    await c.read(booksRepositoryProvider).createBook(createdBy: user.id, draft: const BookDraft(title: 'Pendente'));
+    await c.read(settingsRepositoryProvider).setDailyGoal(user.id, 30);
+    expect(await dirtyCount(), 2);
+
+    // The refresh token was rejected: still logged in locally, flagged for re-login.
     await auth.sessionExpired();
-    expect((c.read(authControllerProvider) as LoggedOut).notice, isNotNull);
-    expect(await bookCount(), 1);
+    final expired = c.read(authControllerProvider) as LoggedIn;
+    expect(expired.sessionExpired, isTrue);
+    expect(store.session!.expired, isTrue);
+    expect(await dirtyCount(), 2);
+
+    // Same account again: nothing is wiped and the pending rows stay dirty.
     await auth.login(serverUrl: '192.168.0.10:8080', email: 'ana', password: 'x');
+    final back = c.read(authControllerProvider) as LoggedIn;
+    expect(back.sessionExpired, isFalse);
+    expect(store.session!.expired, isFalse);
+    expect(store.session!.refreshToken, 'r-ana');
     expect(await bookCount(), 1);
+    expect(await dirtyCount(), 2);
+    expect((await db.getSyncState()).ownerUserId, 'id-ana');
+
+    // Another account still never sees this data (owner guard).
     await auth.sessionExpired();
     await auth.login(serverUrl: '192.168.0.10:8080', email: 'bia', password: 'x');
     expect(await bookCount(), 0);
+    expect(await dirtyCount(), 0);
     expect((await db.getSyncState()).ownerUserId, 'id-bia');
   });
 }

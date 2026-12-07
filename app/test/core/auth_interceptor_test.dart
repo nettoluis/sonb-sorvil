@@ -115,7 +115,7 @@ void main() {
     expect(server.refreshCalls, 1);
   });
 
-  test('failed refresh logs out once and other 401 codes are not refreshed', () async {
+  test('rejected refresh flags the session once and other 401 codes are not refreshed', () async {
     final server = FakeAuthServer()
       ..validAccess = 'other'
       ..refreshFails = true;
@@ -134,7 +134,15 @@ void main() {
     expect(results.every((r) => r is ApiException && r.kind == ApiErrorKind.unauthorized), isTrue);
     expect(server.refreshCalls, 1);
     expect(expired, 1);
-    expect(holder.current, isNull);
+    // Not a logout: who and where are kept, flagged for a re-login.
+    expect(holder.current!.expired, isTrue);
+    expect(holder.current!.user.id, 'u1');
+
+    // Nothing replays the dead refresh token until the user logs in again.
+    final again = await client.sync.sync(SyncRequest(cursor: 0)).then<Object>((r) => r, onError: (Object e) => e);
+    expect(again, isA<ApiException>().having((e) => e.kind, 'kind', ApiErrorKind.unauthorized));
+    expect(server.refreshCalls, 1);
+    expect(expired, 1);
   });
 
   test('logout_during_refresh_does_not_resurrect_session', () async {

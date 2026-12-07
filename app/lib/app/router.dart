@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../features/auth/login_screen.dart';
+import '../features/auth/session_expired_banner.dart';
 import '../features/book/book_detail_screen.dart';
 import '../features/book/book_form_screen.dart';
 import '../features/catalog/catalog_screen.dart';
@@ -38,10 +39,12 @@ final routerProvider = Provider<GoRouter>((ref) {
     initialLocation: Routes.home,
     refreshListenable: auth,
     redirect: (context, state) {
-      final loggedIn = auth.value is LoggedIn;
+      final a = auth.value;
       final atLogin = state.matchedLocation == Routes.login;
-      if (!loggedIn) return atLogin ? null : Routes.login;
-      if (atLogin) return Routes.home;
+      if (a is! LoggedIn) return atLogin ? null : Routes.login;
+      // An expired session keeps the app usable; /login is then only the
+      // re-login screen the user opens from the banner.
+      if (atLogin && !a.sessionExpired) return Routes.home;
       return null;
     },
     routes: [
@@ -81,7 +84,10 @@ class AppShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     body: shell,
-    bottomNavigationBar: NavigationBar(
+    bottomNavigationBar: Column(mainAxisSize: MainAxisSize.min, children: [const SessionExpiredBanner(), _nav()]),
+  );
+
+  Widget _nav() => NavigationBar(
       selectedIndex: shell.currentIndex,
       onDestinationSelected: (i) => shell.goBranch(i, initialLocation: i == shell.currentIndex),
       destinations: const [
@@ -102,6 +108,5 @@ class AppShell extends StatelessWidget {
           label: 'Estatísticas',
         ),
       ],
-    ),
-  );
+    );
 }

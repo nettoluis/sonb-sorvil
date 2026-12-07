@@ -9,6 +9,7 @@ class StoredSession {
     required this.serverUrl,
     required this.accessToken,
     required this.refreshToken,
+    this.expired = false,
   });
 
   factory StoredSession.fromJson(JsonMap j) => StoredSession(
@@ -16,12 +17,17 @@ class StoredSession {
     serverUrl: j['server_url'] as String,
     accessToken: j['access_token'] as String,
     refreshToken: j['refresh_token'] as String,
+    expired: j['expired'] == true,
   );
 
   final ApiUser user;
   final String serverUrl;
   final String accessToken;
   final String refreshToken;
+
+  /// The server rejected the refresh token: the app keeps working on local data
+  /// (user and server are kept), but nothing is sent until the user logs in again.
+  final bool expired;
 
   StoredSession withTokens(AuthResponse r) => StoredSession(
     user: r.user,
@@ -30,11 +36,28 @@ class StoredSession {
     refreshToken: r.refreshToken,
   );
 
+  StoredSession markExpired() => StoredSession(
+    user: user,
+    serverUrl: serverUrl,
+    accessToken: accessToken,
+    refreshToken: refreshToken,
+    expired: true,
+  );
+
+  StoredSession withServer(String url) => StoredSession(
+    user: user,
+    serverUrl: url,
+    accessToken: accessToken,
+    refreshToken: refreshToken,
+    expired: expired,
+  );
+
   JsonMap toJson() => {
     'user': user.toJson(),
     'server_url': serverUrl,
     'access_token': accessToken,
     'refresh_token': refreshToken,
+    if (expired) 'expired': true,
   };
 
   String encode() => jsonEncode(toJson());
@@ -99,9 +122,9 @@ class SessionHolder {
   /// Compare-and-set: saves [next] only if [expected] is still the current
   /// session (same object). Async work started for one session (a token
   /// refresh) must never resurrect or overwrite a logout or another login.
-  Future<bool> replaceIf(StoredSession expected, StoredSession? next) async {
+  Future<bool> replaceIf(StoredSession expected, StoredSession next) async {
     if (!identical(_current, expected)) return false;
-    await (next == null ? clear() : save(next));
+    await save(next);
     return true;
   }
 }

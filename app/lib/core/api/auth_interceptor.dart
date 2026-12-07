@@ -9,8 +9,9 @@ import 'models.dart';
 /// failures (single-flight), then retries each request with the new token.
 ///
 /// Refresh tokens rotate and reusing a revoked one revokes the whole family, so a
-/// second refresh with a stale token would log the user out: every decision here is
-/// taken synchronously against [SessionHolder.current].
+/// second refresh with a stale token would end the session: every decision here is
+/// taken synchronously against [SessionHolder.current]. A rejected refresh flags
+/// the session as expired (re-login needed); network errors never touch it.
 class AuthInterceptor extends Interceptor {
   AuthInterceptor({required this.session, required this.refreshDio, this.onSessionExpired});
 
@@ -79,8 +80,8 @@ class AuthInterceptor extends Interceptor {
   /// when the session is gone or now belongs to another account.
   Future<String?> _freshToken(StoredSession? sentWith, String? sentAuthorization) {
     final current = session.current;
-    if (current == null || sentWith == null || current.user.id != sentWith.user.id) {
-      return Future.value(null);
+    if (current == null || current.expired || sentWith == null || current.user.id != sentWith.user.id) {
+      return Future.value(null); // gone, waiting for a re-login, or someone else's
     }
     if (sentAuthorization != 'Bearer ${current.accessToken}') {
       return Future.value(current.accessToken);
@@ -103,9 +104,10 @@ class AuthInterceptor extends Interceptor {
     } on DioException catch (e) {
       final status = e.response?.statusCode;
       if (status == 401 || status == 400 || status == 403) {
-        // `invalid_refresh_token` (expired, revoked or reused): log in again,
-        // unless that session was already replaced.
-        if (await session.replaceIf(current, null)) await onSessionExpired?.call();
+        // `invalid_refresh_token` (expired, revoked or reused): flag the session
+        // for a re-login, unless it was already replaced. Not a logout: the app
+        // stays usable offline and keeps the local data.
+        if (await session.replaceIf(current, current.markExpired())) await onSessionExpired?.call();
         return null;
       }
       rethrow; // offline/timeout: keep the session, fail this request
