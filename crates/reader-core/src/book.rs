@@ -82,6 +82,9 @@ struct ChapterPlan {
     anchor_parts: HashMap<String, u32>,
 }
 
+/// Char counts per chapter, known so far (one entry per part).
+type KnownCounts = Vec<Option<Vec<u32>>>;
+
 /// How chapters map to sections.
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
@@ -107,7 +110,7 @@ fn tolerable(e: &ReaderError) -> bool {
 
 impl Plan {
     /// Returns the plan and the char counts already known per chapter.
-    fn compute(source: &dyn Source) -> Result<(Plan, Vec<Option<Vec<u32>>>), ReaderError> {
+    fn compute(source: &dyn Source) -> Result<(Plan, KnownCounts), ReaderError> {
         let n = source.chapter_count();
         let mut chapters = Vec::with_capacity(n);
         let mut sections = Vec::new();
@@ -205,7 +208,7 @@ pub struct Book {
     plan: Plan,
     source: Box<dyn Source>,
     cache: Mutex<Lru>,
-    counts: Mutex<Vec<Option<Vec<u32>>>>,
+    counts: Mutex<KnownCounts>,
 }
 
 impl std::fmt::Debug for Book {

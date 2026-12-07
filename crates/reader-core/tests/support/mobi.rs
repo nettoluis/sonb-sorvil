@@ -9,6 +9,9 @@ pub enum Compression {
     PalmDoc,
 }
 
+/// Pre-built HUFF/CDIC compression: (HUFF record, CDIC records, encoded text records).
+pub type HuffSetup = (Vec<u8>, Vec<Vec<u8>>, Vec<Vec<u8>>);
+
 pub struct MobiBuilder {
     pub html: Vec<u8>,
     /// 65001 (UTF-8) or 1252.
@@ -21,8 +24,7 @@ pub struct MobiBuilder {
     pub encryption: u16,
     pub images: Vec<Vec<u8>>,
     pub record_size: usize,
-    /// Pre-built HUFF/CDIC compression: (HUFF record, CDIC records, encoded text records).
-    pub huff: Option<(Vec<u8>, Vec<Vec<u8>>, Vec<Vec<u8>>)>,
+    pub huff: Option<HuffSetup>,
 }
 
 impl MobiBuilder {
@@ -196,7 +198,7 @@ fn exth_block(records: &[(u32, Vec<u8>)]) -> Vec<u8> {
     out.extend((body.len() as u32 + 12).to_be_bytes());
     out.extend((records.len() as u32).to_be_bytes());
     out.extend(body);
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
     out

@@ -76,7 +76,7 @@ impl Pdb {
         let mut offsets = Vec::with_capacity(count);
         for i in 0..count {
             let off = u64::from(be_u32(&table, i * 8).unwrap_or(0));
-            if off > file_len || off < HEADER_LEN + table_len {
+            if off < HEADER_LEN + table_len {
                 return Err(malformed(format!("PDB record {i} offset out of range")));
             }
             if offsets.last().is_some_and(|&prev| off < prev) {
@@ -84,10 +84,16 @@ impl Pdb {
             }
             offsets.push(off);
         }
+        // Offsets past the end of the file (truncated download) are kept: those
+        // records fail with `Malformed` only when read, so a book whose text is
+        // intact still opens and a truncated KF8 is still recognized as KF8.
         let records = offsets
             .iter()
             .enumerate()
-            .map(|(i, &start)| (start, offsets.get(i + 1).copied().unwrap_or(file_len)))
+            .map(|(i, &start)| {
+                let end = offsets.get(i + 1).copied().unwrap_or(file_len.max(start));
+                (start, end)
+            })
             .collect();
         Ok(Pdb {
             name,
@@ -117,7 +123,7 @@ impl Pdb {
     }
 
     pub fn record_len(&self, index: usize) -> Option<u64> {
-        self.records.get(index).map(|&(s, e)| e - s)
+        self.records.get(index).map(|&(s, e)| e.saturating_sub(s))
     }
 
     /// Reads record `index`.
@@ -126,6 +132,9 @@ impl Pdb {
             .records
             .get(index)
             .ok_or_else(|| ReaderError::NotFound(format!("record {index}")))?;
+        if end > self.file_len {
+            return Err(malformed(format!("record {index} truncated")));
+        }
         let len = end.saturating_sub(start);
         if len > MAX_PDB_RECORD {
             return Err(ReaderError::TooLarge);

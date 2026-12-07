@@ -88,11 +88,9 @@ pub(crate) fn parse(xml: &str, opf_path: &str) -> Result<Package, ReaderError> {
                         m.subjects.push(v);
                     }
                 }
-                "meta" => {
-                    if node.attribute("name") == Some("cover") {
-                        if let Some(c) = node.attribute("content") {
-                            pkg.cover_meta = Some(c.trim().to_string());
-                        }
+                "meta" if node.attribute("name") == Some("cover") => {
+                    if let Some(c) = node.attribute("content") {
+                        pkg.cover_meta = Some(c.trim().to_string());
                     }
                 }
                 _ => {}

@@ -380,11 +380,7 @@ fn apply_inline_css(css: &str, spec: &mut Spec) {
                     spec.style_add |= style::MONO;
                 }
             }
-            "display" => {
-                if val == "none" {
-                    spec.skip = true;
-                }
-            }
+            "display" if val == "none" => spec.skip = true,
             _ => {}
         }
     }
@@ -583,12 +579,10 @@ impl<'r> Normalizer<'r> {
             Kind::Pre => spec.pre = true,
             Kind::Skip | Kind::Head => spec.skip = true,
             Kind::Svg => spec.svg = true,
-            Kind::Anchor => {
-                if !self.ctx().skip {
-                    if let Some(link) = self.resolver.link(attrs) {
-                        self.links.push(link);
-                        spec.link = Some(self.links.len() - 1);
-                    }
+            Kind::Anchor if !self.ctx().skip => {
+                if let Some(link) = self.resolver.link(attrs) {
+                    self.links.push(link);
+                    spec.link = Some(self.links.len() - 1);
                 }
             }
             _ => {}

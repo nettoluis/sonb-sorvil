@@ -284,4 +284,28 @@ fn kf8_is_unsupported_and_combo_falls_back_to_mobi6() {
     let book = open_mobi(&b).unwrap();
     assert_eq!(book.format(), Format::Mobi6);
     assert_eq!(book_text(&book), "combo text");
+
+    // A truncated KF8 (record table pointing past EOF) is still identified as KF8.
+    let mut b = MobiBuilder::new("<p>kf8</p>");
+    b.version = 8;
+    b.images = vec![vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]; 4];
+    let bytes = b.build();
+    let cut = write_temp("cut-kf8.mobi", &bytes[..bytes.len() - 30]);
+    assert_eq!(open(&cut).unwrap_err(), ReaderError::UnsupportedFormat);
+}
+
+#[test]
+fn truncated_image_area_still_opens() {
+    let mut b = MobiBuilder::new("<p>text survives</p><img recindex=\"1\">");
+    b.images = vec![vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5, 6, 7, 8]; 3];
+    let bytes = b.build();
+    // Cut inside the trailing records (text intact): they fail lazily.
+    let book = open(&write_temp("cut.mobi", &bytes[..bytes.len() - 30])).unwrap();
+    let s = book.section(0).unwrap();
+    assert_eq!(s.blocks[0].plain_text(), "text survives");
+    let Block::Image { resource_id, .. } = &s.blocks[1] else {
+        panic!("{:?}", s.blocks)
+    };
+    assert!(book.resource(resource_id).is_ok());
+    assert!(book.resource("rec:4").is_err());
 }
