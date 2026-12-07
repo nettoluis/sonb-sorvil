@@ -1,0 +1,31 @@
+# Rust
+/target/
+**/target/
+
+# Samples (downloaded, untrusted) and build outputs
+/.samples/
+/dist/
+
+# Server runtime data
+/server/data/
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Flutter / Dart
+app/.dart_tool/
+app/build/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/pubspec_overrides.yaml
+app/android/.gradle/
+app/android/local.properties
+app/android/app/.cxx/
+*.iml
+.idea/
+.vscode/
+
+# OS
+.DS_Store

@@ -1,0 +1,8 @@
+[package]
+name = "reader-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "EPUB / MOBI6 / KF8 reading engine for Sorvil"
+
+[dependencies]
