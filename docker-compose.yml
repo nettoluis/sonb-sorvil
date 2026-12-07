@@ -1,0 +1,40 @@
+# Sorvil server (LAN, plain HTTP on port 8080).
+#   docker compose up -d --build
+#   REGISTRATION_CODE=amigos docker compose up -d   # require an invite code
+services:
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      args:
+        CARGO_BUILD_JOBS: "2"
+    image: sorvil-server:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Optional invite code required by POST /v1/auth/register (empty = open).
+      REGISTRATION_CODE: ${REGISTRATION_CODE:-}
+      # Optional; when empty a random secret is generated and kept in /data/jwt_secret.
+      JWT_SECRET: ${JWT_SECRET:-}
+    volumes:
+      - sorvil-data:/data
+
+  # Future HTTPS: put Caddy in front and stop publishing 8080 directly.
+  # caddy:
+  #   image: caddy:2
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile:ro   # e.g. "sorvil.example.com { reverse_proxy server:8080 }"
+  #     - caddy-data:/data
+  #     - caddy-config:/config
+  #   depends_on:
+  #     - server
+
+volumes:
+  sorvil-data:
+  # caddy-data:
+  # caddy-config:
