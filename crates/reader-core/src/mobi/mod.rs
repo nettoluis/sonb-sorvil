@@ -273,13 +273,19 @@ fn locale_language(locale: u32) -> Option<String> {
 }
 
 /// Opens a `BOOKMOBI` file, routing to MOBI6 or KF8.
+///
+/// - Version ≥ 8 with a SKEL index: standalone KF8; failures (e.g. a truncated
+///   download) are returned as errors, not hidden behind a MOBI6 reading of the
+///   KF8 text. A version-8 header without KF8 indices is read as MOBI6 (like
+///   calibre does for old files with bogus versions).
+/// - EXTH 121 (combo): the KF8 part is preferred; if it fails, the MOBI6 part.
 pub(crate) fn open(path: &Path) -> Result<Book, ReaderError> {
     let fallback_title = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let file = Arc::new(MobiFile::open(path)?);
-    if file.version() >= 8 {
+    if file.version() >= 8 && kf8::has_kf8_indices(&file.record0) {
         return kf8::open(file, &fallback_title);
     }
     if file.kf8_boundary().is_some() {
