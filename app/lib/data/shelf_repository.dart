@@ -115,6 +115,8 @@ class ShelfRepository {
   // ------------------------------------------------------------- e-book reader
 
   /// Debounced reader position (synced as `reader_locator` / `reader_progress`).
+  /// Runs on every page turn, so it does not schedule a sync of its own: the row
+  /// goes with the next one (the exit / pause checkpoint schedules it).
   Future<void> saveReaderPosition({
     required String userId,
     required String bookId,
@@ -127,7 +129,7 @@ class ShelfRepository {
     await tx.putUserBook(
       current.toCompanion(true).copyWith(readerLocator: Value(locator), readerProgress: Value(progress)),
     );
-  });
+  }, scheduleSync: false);
 
   /// Opening a book in the reader starts it: no entry or "want to read" becomes
   /// "reading" with `started_on` (kept if already set).
@@ -155,8 +157,11 @@ class ShelfRepository {
       });
 
   /// Reader exit / pause, in one transaction: the automatic session (only when
-  /// [pages] > 0, `source = reader`), the position and, when the catalog knows
-  /// the page count, `current_page`. Writes nothing when nothing changed.
+  /// [pages] > 0, `source = reader`), the position and, when [currentPage] is
+  /// given, `current_page`. The reader passes [currentPage] only when it moved
+  /// since it opened (or since the previous checkpoint): the debounced
+  /// [saveReaderPosition] has usually stored this position already, so the row
+  /// cannot tell whether the reader moved. Writes nothing when nothing changed.
   Future<void> recordReaderCheckpoint({
     required String userId,
     required String bookId,
@@ -189,7 +194,7 @@ class ShelfRepository {
     final current = await getEntry(userId, bookId);
     if (current == null || current.deleted) return;
     final moved = current.readerLocator != locator || current.readerProgress != progress;
-    final page = (currentPage != null && moved) ? currentPage : current.currentPage;
+    final page = currentPage ?? current.currentPage;
     if (!moved && page == current.currentPage) return;
     await tx.putUserBook(
       current.toCompanion(true).copyWith(

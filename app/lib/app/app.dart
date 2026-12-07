@@ -49,7 +49,7 @@ class _SyncTriggersState extends ConsumerState<SyncTriggers> {
     super.initState();
     _lifecycle = AppLifecycleListener(
       onResume: () {
-        ref.invalidate(todayProvider); // the day may have changed
+        ref.invalidate(todayProvider); // the day may have changed (no midnight timer while suspended)
         _sync();
         ref.read(syncControllerProvider.notifier).startForeground();
       },

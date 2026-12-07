@@ -68,7 +68,7 @@ class _LogReadingSheetState extends ConsumerState<LogReadingSheet> {
     if (picked != null) setState(() => _date = dayString(DateTime.utc(picked.year, picked.month, picked.day)));
   }
 
-  Future<void> _save(String today, String? bookId) async {
+  Future<void> _save(String? bookId) async {
     final user = ref.read(currentUserProvider);
     final value = int.tryParse(_value.text.trim());
     if (user == null || bookId == null) {
@@ -84,9 +84,12 @@ class _LogReadingSheetState extends ConsumerState<LogReadingSheet> {
       _error = null;
     });
     try {
+      // Not picked by hand: today per the clock now (the sheet may have been
+      // opened before midnight).
+      final date = _date ?? localDateString(ref.read(clockProvider).now());
       final s = await ref
           .read(sessionsRepositoryProvider)
-          .logReading(userId: user.id, bookId: bookId, mode: _mode, value: value, date: _date ?? today);
+          .logReading(userId: user.id, bookId: bookId, mode: _mode, value: value, date: date);
       if (mounted) Navigator.of(context).pop(s.pages);
     } on LogError catch (e) {
       setState(() => _error = e.message);
@@ -165,7 +168,7 @@ class _LogReadingSheetState extends ConsumerState<LogReadingSheet> {
                     : 'Marcador atual: pág. $current',
                 errorText: _error,
               ),
-              onSubmitted: (_) => _save(today, bookId),
+              onSubmitted: (_) => _save(bookId),
             ),
             const SizedBox(height: 12),
             ListTile(
@@ -177,7 +180,7 @@ class _LogReadingSheetState extends ConsumerState<LogReadingSheet> {
             ),
             const SizedBox(height: 16),
             FilledButton.icon(
-              onPressed: _saving || bookId == null ? null : () => _save(today, bookId),
+              onPressed: _saving || bookId == null ? null : () => _save(bookId),
               icon: const Icon(Icons.check),
               label: const Text('Salvar'),
             ),

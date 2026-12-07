@@ -50,8 +50,9 @@ class ReaderController extends ChangeNotifier {
   final List<int> charCounts;
   final ImageSizer _sizer;
 
-  /// +1 / -1 for every page turned (session tracking).
-  final void Function(int delta)? onPageTurn;
+  /// Every page turned (session tracking): [delta] +1 / -1 and the global
+  /// progress before and after the turn.
+  final void Function(int delta, double from, double to)? onPageTurn;
 
   EbookInfo get info => doc.info;
 
@@ -157,6 +158,7 @@ class ReaderController extends ChangeNotifier {
     final cur = currentSection;
     if (cur == null || _spec == null) return;
     final gen = _generation;
+    final from = progress;
     if (dir > 0 && _page + 1 < cur.length) {
       _page++;
     } else if (dir < 0 && _page > 0) {
@@ -177,7 +179,7 @@ class ReaderController extends ChangeNotifier {
       _page = dir > 0 ? 0 : ps.length - 1;
     }
     _anchor = page!.start;
-    onPageTurn?.call(dir);
+    onPageTurn?.call(dir, from, progress);
     _changed();
     _prefetchAround();
   }

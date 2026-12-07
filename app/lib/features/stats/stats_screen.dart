@@ -46,7 +46,9 @@ class StatsScreen extends ConsumerWidget {
     final months = lastMonths(today, 6);
     final perMonth = {for (final m in months) m: 0};
     for (final e in finished) {
-      final key = e.entry.finishedOn?.substring(0, 7);
+      // Synced dates are not validated by the server: skip malformed ones.
+      final day = e.entry.finishedOn == null ? null : tryParseDay(e.entry.finishedOn!);
+      final key = day == null ? null : dayString(day).substring(0, 7);
       if (key != null && perMonth.containsKey(key)) perMonth[key] = perMonth[key]! + 1;
     }
     String monthName(String key) => monthsShortPt[int.parse(key.substring(5)) - 1];

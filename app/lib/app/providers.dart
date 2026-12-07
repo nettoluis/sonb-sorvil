@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -114,8 +116,17 @@ final isbnLookupProvider = Provider(
 
 // ------------------------------------------------------------- UI data (drift streams)
 
-/// Local calendar day; invalidated when the app returns to the foreground.
-final todayProvider = Provider<String>((ref) => localDateString(ref.watch(clockProvider).now()));
+/// Local calendar day, for display. Refreshes itself at the next local midnight
+/// (re-armed on every rebuild) and is invalidated when the app returns to the
+/// foreground (timers don't run while the app is suspended). Values that get
+/// saved read the clock at save time instead (`localDateString(clock.now())`).
+final todayProvider = Provider<String>((ref) {
+  final now = ref.watch(clockProvider).now();
+  final local = now.isUtc ? now.toLocal() : now;
+  final timer = Timer(DateTime(local.year, local.month, local.day + 1).difference(local), ref.invalidateSelf);
+  ref.onDispose(timer.cancel);
+  return localDateString(local);
+});
 
 final pagesByDateProvider = StreamProvider<Map<String, int>>(
   (ref) => ref.watch(sessionsRepositoryProvider).watchPagesByDate(),
