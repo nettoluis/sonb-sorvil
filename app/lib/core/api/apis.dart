@@ -19,6 +19,11 @@ abstract class AuthApi {
   Future<void> logout(String refreshToken);
 }
 
+abstract class AccountApi {
+  /// `GET /v1/me`: who the current access token belongs to.
+  Future<ApiUser> me();
+}
+
 abstract class SyncApi {
   Future<SyncResponse> sync(SyncRequest request);
 }

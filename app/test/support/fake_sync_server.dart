@@ -1,6 +1,7 @@
-// In-memory server implementing the docs/api.md sync semantics: one global seq,
-// LWW (incoming wins iff modified_at is greater), validations in contract order,
-// user scoping, pull ordered by seq with LIMIT pageSize + 1, and echo of own rows.
+// In-memory server implementing the docs/api.md sync semantics as the real server
+// does (server/src/sync/push.rs): one global seq, user scoping, LWW (incoming wins
+// iff modified_at is greater) before the other validations, pull ordered by seq
+// with LIMIT pageSize + 1, and echo of own rows.
 import 'dart:convert';
 
 import 'package:sorvil/core/api/apis.dart';
@@ -75,17 +76,19 @@ class FakeSyncServer {
     ).toJson().let(_copy);
   }
 
+  /// Mirrors `server/src/sync/push.rs`: ownership of user-scoped rows first,
+  /// then LWW (a stale row is silently ignored, never a conflict), then the
+  /// remaining validations for rows that would win.
   SyncConflict? _push(String userId, String table, JsonMap incoming) {
     final id = incoming['id'] as String;
     final rows = tables[table]!;
     final stored = rows[id];
-    JsonMap? serverRow() => stored == null ? null : _copy(stored.row);
     SyncConflict conflict(String reason, {String? canonical}) => SyncConflict(
       table: table,
       id: id,
       reason: reason,
       canonicalId: canonical,
-      serverRow: serverRow(),
+      serverRow: stored == null ? null : _copy(stored.row),
     );
 
     if (table != SyncTableName.books) {
@@ -96,20 +99,20 @@ class FakeSyncServer {
       if (table == SyncTableName.userSettings && id != userId) {
         return SyncConflict(table: table, id: id, reason: 'forbidden');
       }
-      if (table != SyncTableName.userSettings) {
-        final bookId = incoming['book_id'] as String?;
-        if (bookId == null || !tables[SyncTableName.books]!.containsKey(bookId)) {
-          return conflict('missing_book');
-        }
-      }
-    } else {
+    }
+
+    final mod = incoming['modified_at'] as int;
+    if (stored != null && mod <= (stored.row['modified_at'] as int)) return null; // LWW: stored wins
+
+    if (table == SyncTableName.books) {
       final isbn13 = incoming['isbn13'] as String?;
       final alive = incoming['deleted'] != true;
       if (isbn13 != null && normalizeIsbn(isbn13) != isbn13) return conflict('invalid_isbn');
-      // isbn_exists / bad_id only apply to non-deleted incoming rows.
+      // isbn_exists / bad_id only apply to live incoming rows, and only live
+      // books hold an ISBN.
       if (isbn13 != null && alive) {
         for (final other in rows.values) {
-          if (other.row['id'] != id && other.row['isbn13'] == isbn13) {
+          if (other.row['id'] != id && other.row['deleted'] != true && other.row['isbn13'] == isbn13) {
             return conflict('isbn_exists', canonical: other.row['id'] as String);
           }
         }
@@ -119,10 +122,14 @@ class FakeSyncServer {
       if (!alive && stored != null && stored.row['created_by'] != userId) {
         return conflict('forbidden');
       }
+    } else if (table != SyncTableName.userSettings) {
+      // Tombstones count as existing books.
+      final bookId = incoming['book_id'] as String?;
+      if (bookId == null || !tables[SyncTableName.books]!.containsKey(bookId)) {
+        return conflict('missing_book');
+      }
     }
 
-    final mod = incoming['modified_at'] as int;
-    if (stored != null && mod <= (stored.row['modified_at'] as int)) return null; // LWW: stored wins
     final row = _copy(incoming);
     if (table == SyncTableName.books && stored != null) {
       row['created_by'] = stored.row['created_by'];

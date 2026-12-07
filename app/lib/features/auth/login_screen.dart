@@ -1,8 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/auth_controller.dart';
 import '../../app/providers.dart';
+import '../../app/router.dart';
 import '../../core/api/client.dart';
 import '../../core/api/errors.dart';
 
@@ -33,7 +35,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   void initState() {
     super.initState();
     final auth = ref.read(authControllerProvider);
-    _server = TextEditingController(text: auth is LoggedOut ? (auth.serverUrl ?? '') : '');
+    _server = TextEditingController(
+      text: switch (auth) {
+        LoggedOut a => a.serverUrl ?? '',
+        LoggedIn a => a.serverUrl, // re-login after an expired session
+      },
+    );
+    if (auth is LoggedIn) _email.text = auth.user.email;
     _server.addListener(() {
       if (_health != null) setState(() => _health = null);
     });
@@ -62,6 +70,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
+  /// Re-login only: back to the app (still usable offline) without logging in.
+  void _leave() => context.go(Routes.home);
+
   Future<void> _submit() async {
     if (!_form.currentState!.validate()) return;
     setState(() {
@@ -69,8 +80,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       _error = null;
     });
     final auth = ref.read(authControllerProvider.notifier);
+    final relogin = ref.read(authControllerProvider) is LoggedIn;
     try {
-      if (_mode == _Mode.login) {
+      // On success the router's redirect leaves /login (re-login included).
+      if (_mode == _Mode.login || relogin) {
         await auth.login(serverUrl: _server.text, email: _email.text, password: _password.text);
       } else {
         await auth.register(
@@ -92,9 +105,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Widget build(BuildContext context) {
     final t = Theme.of(context);
     final auth = ref.watch(authControllerProvider);
-    final notice = auth is LoggedOut ? auth.notice : null;
-    final register = _mode == _Mode.register;
-    return Scaffold(
+    // Re-login: the app stays usable meanwhile, and a new account would wipe the
+    // local data, so this is login-only and can be left without logging in.
+    final relogin = auth is LoggedIn;
+    final notice = switch (auth) {
+      LoggedOut a => a.notice,
+      LoggedIn _ => 'Sua sessão expirou. Entre de novo para voltar a sincronizar; '
+          'os dados deste aparelho continuam aqui.',
+    };
+    final register = !relogin && _mode == _Mode.register;
+    final screen = Scaffold(
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -144,18 +164,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           color: _health!.ok ? t.colorScheme.secondaryContainer : t.colorScheme.errorContainer,
                         ),
                       const SizedBox(height: 20),
-                      SegmentedButton<_Mode>(
-                        segments: const [
-                          ButtonSegment(value: _Mode.login, label: Text('Entrar')),
-                          ButtonSegment(value: _Mode.register, label: Text('Criar conta')),
-                        ],
-                        selected: {_mode},
-                        onSelectionChanged: (s) => setState(() {
-                          _mode = s.first;
-                          _error = null;
-                        }),
-                      ),
-                      const SizedBox(height: 20),
+                      if (!relogin) ...[
+                        SegmentedButton<_Mode>(
+                          segments: const [
+                            ButtonSegment(value: _Mode.login, label: Text('Entrar')),
+                            ButtonSegment(value: _Mode.register, label: Text('Criar conta')),
+                          ],
+                          selected: {_mode},
+                          onSelectionChanged: (s) => setState(() {
+                            _mode = s.first;
+                            _error = null;
+                          }),
+                        ),
+                        const SizedBox(height: 20),
+                      ],
                       if (register) ...[
                         TextFormField(
                           controller: _name,
@@ -227,6 +249,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.5))
                             : Text(register ? 'Criar conta' : 'Entrar'),
                       ),
+                      if (relogin) ...[
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: _busy ? null : _leave,
+                          child: const Text('Continuar sem sincronizar'),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -235,6 +264,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           ),
         ),
       ),
+    );
+    if (!relogin) return screen;
+    // Back from the re-login screen returns to the app instead of closing it.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leave();
+      },
+      child: screen,
     );
   }
 }

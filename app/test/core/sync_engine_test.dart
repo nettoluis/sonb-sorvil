@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sorvil/core/api/models.dart';
 import 'package:sorvil/core/db/database.dart';
 import 'package:sorvil/core/ids.dart';
+import 'package:sorvil/core/sync/sync_engine.dart';
 import 'package:sorvil/data/books_repository.dart';
 import 'package:sorvil/domain/reading_log.dart';
 import 'package:sorvil/domain/reading_status.dart';
@@ -245,6 +248,58 @@ void main() {
     expect(server.tables['user_books'], hasLength(6));
   });
 
+  test('batches_split_by_encoded_size', () async {
+    setUpDevice();
+    const cap = 16 * 1024;
+    final engine = SyncEngine(db: d.db, api: api, hlc: d.hlc, userId: userA, clock: d.clock, maxBatchBytes: cap);
+    // ~6 KB of UTF-8 per book (accents are 2 bytes each): 12 of them fit in 500
+    // rows but not in one 16 KiB body.
+    final description = 'Sinopse longa com acentuação: é, ç, ã. ' * 135;
+    final bookIds = <String>[];
+    for (var i = 0; i < 12; i++) {
+      bookIds.add(
+        await d.books.createBook(
+          createdBy: userA,
+          draft: BookDraft(title: 'Livro $i', pageCount: 100, description: description),
+        ),
+      );
+    }
+    for (final id in bookIds) {
+      await d.shelf.setStatus(userId: userA, bookId: id, status: ReadingStatus.reading, today: '2026-12-06');
+    }
+
+    await engine.sync();
+
+    final pushedInOrder = <String>[];
+    for (final r in server.requests) {
+      expect(utf8.encode(jsonEncode(r)).length, lessThanOrEqualTo(cap), reason: 'request body over the cap');
+      final changes = r['changes'] as Map;
+      for (final t in SyncTableName.all) {
+        for (final _ in changes[t] as List) {
+          pushedInOrder.add(t);
+        }
+      }
+    }
+    expect(server.requests.length, greaterThanOrEqualTo(6), reason: 'two books per request');
+    expect(pushedInOrder, hasLength(24));
+    expect(pushedInOrder.lastIndexOf('books'), lessThan(pushedInOrder.indexOf('user_books')));
+    expect(server.tables['books'], hasLength(12));
+    expect(server.tables['user_books'], hasLength(12));
+    expect(await dirtyCount(d), 0);
+    expect(await errorCount(d), 0);
+
+    // A single row bigger than the cap still goes (alone) instead of blocking the queue.
+    await d.books.createBook(
+      createdBy: userA,
+      draft: BookDraft(title: 'Enorme', description: 'x' * (cap * 2)),
+    );
+    await d.books.createBook(createdBy: userA, draft: const BookDraft(title: 'Pequeno'));
+    final before = server.requests.length;
+    await engine.sync();
+    expect(server.requests.length - before, 2);
+    expect(await dirtyCount(d), 0);
+  });
+
   test('conflict_with_server_row_overwrites_local', () async {
     setUpDevice();
     server.seed('books', bookJson('theirs', 'Do outro usuário', createdBy: userB));
@@ -367,6 +422,89 @@ void main() {
     expect(await dirtyCount(d), 0);
   });
 
+  test('repoint_after_pull_preserves_newer_remote_user_book', () async {
+    setUpDevice();
+    const isbn = '9780306406157';
+    final canonical = bookIdForIsbn(isbn);
+    server.seed('books', bookJson(canonical, 'Canônico', isbn13: isbn, createdBy: userB));
+    await d.engine.sync();
+
+    // 20:00 — offline, a manual book (random id) is shelved here.
+    final dup = await d.books.createBook(createdBy: userA, draft: const BookDraft(title: 'Duplicado', pageCount: 300));
+    await d.shelf.setStatus(userId: userA, bookId: dup, status: ReadingStatus.reading, today: '2026-12-06');
+    // 20:01 — another device finishes the canonical book (not pulled here yet).
+    final otherDeviceEdit = DateTime(2026, 12, 6, 20, 1).millisecondsSinceEpoch;
+    server.seed(
+      'user_books',
+      userBookJson(canonical, status: 'finished', page: 300, mod: otherDeviceEdit),
+      owner: userA,
+    );
+    // 20:02 — the manual book gets the canonical ISBN; then this device syncs.
+    d.clock.advance(const Duration(minutes: 2));
+    await d.books.updateBook(dup, const BookDraft(title: 'Duplicado', pageCount: 300, isbn13: isbn));
+
+    await d.engine.sync();
+
+    final merged = (await d.userBook(userBookId(userA, canonical)))!;
+    expect(merged.status, 'finished', reason: 'the newer remote entry (pulled in the same response) wins the merge');
+    expect(merged.currentPage, 300);
+    expect(server.row('user_books', userBookId(userA, canonical))!['status'], 'finished');
+    expect(server.row('user_books', userBookId(userA, canonical))!['current_page'], 300);
+    final old = await d.userBook(userBookId(userA, dup));
+    expect(old == null || old.deleted, isTrue);
+    expect(await dirtyCount(d), 0);
+  });
+
+  test('isbn_exists_on_others_book_keeps_server_row', () async {
+    setUpDevice();
+    const isbn = '9780306406157';
+    final canonical = bookIdForIsbn(isbn);
+    server.seed('books', bookJson(canonical, 'Canônico', isbn13: isbn, createdBy: userB));
+    server.seed('books', bookJson('theirs', 'Manual da Bia', createdBy: userB));
+    await d.engine.sync();
+    await d.shelf.setStatus(userId: userA, bookId: 'theirs', status: ReadingStatus.reading, today: '2026-12-06');
+    await d.engine.sync();
+
+    // A edits B's manual book and gives it an ISBN that the canonical book already has.
+    await d.books.updateBook('theirs', const BookDraft(title: 'Manual da Bia', isbn13: isbn, pageCount: 200));
+    await d.engine.sync();
+
+    // The book stays live on the server and is never pulled again (seq <= cursor):
+    // the local copy must be the server's, not deleted.
+    final theirs = (await d.book('theirs'))!;
+    expect(theirs.deleted, isFalse);
+    expect(theirs.isbn13, isNull, reason: 'server_row is the remote truth');
+    expect(theirs.dirty, isFalse);
+    expect(theirs.syncError, isNull);
+    expect(server.row('books', 'theirs')!['deleted'], isFalse);
+    expect(server.row('books', 'theirs')!['isbn13'], isNull);
+    // A's own rows still move to the canonical book.
+    expect(server.row('user_books', userBookId(userA, canonical))!['status'], 'reading');
+    expect(await errorCount(d), 0);
+    expect(await dirtyCount(d), 0);
+
+    // Without server_row (B's book never reached the server): keep the row, flag it.
+    const isbn2 = '9780804429573';
+    server.seed('books', bookJson(bookIdForIsbn(isbn2), 'Outro canônico', isbn13: isbn2, createdBy: userB));
+    await d.engine.sync();
+    await d.writer.run(
+      (tx) => tx.putBook(
+        BooksCompanion.insert(
+          id: 'never-synced',
+          title: 'Da Bia, só aqui',
+          createdBy: userB,
+          modifiedAt: 0,
+          isbn13: const Value(isbn2),
+        ),
+      ),
+    );
+    await d.engine.sync();
+    final kept = (await d.book('never-synced'))!;
+    expect(kept.deleted, isFalse);
+    expect(kept.syncError, 'isbn_exists');
+    expect(kept.dirty, isFalse);
+  });
+
   test('another user\'s row is forbidden without server_row and flagged locally', () async {
     setUpDevice();
     server.seed('books', bookJson('b1', 'Livro'));
@@ -448,6 +586,44 @@ void main() {
       computeStreak(pagesA, today: '2026-12-06').current,
       computeStreak(await b.sessions.watchPagesByDate().first, today: '2026-12-06').current,
     );
+  });
+
+  test('exchange_in_flight_during_wipe_is_discarded', () async {
+    setUpDevice();
+    await d.db.updateSyncState(const SyncStateCompanion(ownerUserId: Value(userA)));
+    for (var i = 0; i < 3; i++) {
+      server.seed('books', bookJson('remote-$i', 'Remoto $i'));
+    }
+
+    // "Sair" while the request is on the wire: nothing of it may land in the wiped DB.
+    api.onRequest = (_) async {
+      api.onRequest = null;
+      await wipeLocalData(d.db);
+    };
+    await expectLater(d.engine.sync(), throwsA(isA<SyncSuperseded>()));
+    expect(await d.allBooks(), isEmpty);
+    expect(await d.cursor(), 0);
+
+    // Same with a re-login as the same user (owner restored, fresh DB): the old
+    // exchange would set a cursor past rows this DB never got.
+    await d.db.updateSyncState(const SyncStateCompanion(ownerUserId: Value(userA)));
+    await d.engine.sync();
+    expect(await d.cursor(), server.seq);
+    server.seed('books', bookJson('remote-3', 'Remoto 3'));
+    api.onRequest = (_) async {
+      api.onRequest = null;
+      await wipeLocalData(d.db);
+      await d.db.updateSyncState(const SyncStateCompanion(ownerUserId: Value(userA)));
+    };
+    await expectLater(d.engine.sync(), throwsA(isA<SyncSuperseded>()));
+    expect(await d.allBooks(), isEmpty);
+    expect(await d.cursor(), 0);
+
+    // Another account now owns the DB: this engine must not even push.
+    await d.db.updateSyncState(const SyncStateCompanion(ownerUserId: Value(userB)));
+    final calls = api.calls;
+    await expectLater(d.engine.sync(), throwsA(isA<SyncSuperseded>()));
+    expect(api.calls, calls);
   });
 
   test('sync is single-flight', () async {

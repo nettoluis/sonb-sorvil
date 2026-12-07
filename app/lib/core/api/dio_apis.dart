@@ -49,6 +49,17 @@ class DioAuthApi implements AuthApi {
   });
 }
 
+class DioAccountApi implements AccountApi {
+  DioAccountApi(this._dio);
+  final Dio _dio;
+
+  @override
+  Future<ApiUser> me() => guardApi(() async {
+    final r = await _dio.get<Object?>('/v1/me');
+    return ApiUser.fromJson(_map(r.data));
+  });
+}
+
 class DioSyncApi implements SyncApi {
   DioSyncApi(this._dio);
   final Dio _dio;
