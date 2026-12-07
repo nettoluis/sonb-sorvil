@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/providers.dart';
 import '../../app/router.dart';
+import '../../core/dates.dart';
 import '../../core/isbn.dart';
 import '../../data/books_repository.dart';
 import '../../data/isbn_lookup.dart';
@@ -188,7 +189,7 @@ Future<void> importEbookFlow(
     shelf: ref.read(shelfRepositoryProvider),
     lookup: ref.read(isbnLookupProvider),
     userId: user.id,
-    today: ref.read(todayProvider),
+    today: localDateString(ref.read(clockProvider).now()), // not a possibly stale todayProvider
   );
   final navigator = Navigator.of(context, rootNavigator: true);
   unawaited(

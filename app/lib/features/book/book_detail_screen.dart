@@ -199,13 +199,14 @@ class _ShelfCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context);
     final user = ref.watch(currentUserProvider);
-    final today = ref.watch(todayProvider);
     final shelf = ref.read(shelfRepositoryProvider);
     final e = entry;
     final status = ReadingStatus.fromWire(e?.status);
 
     Future<void> setStatus(ReadingStatus s) async {
       if (user == null) return;
+      // started_on / finished_on: today per the clock now, not when this was built.
+      final today = localDateString(ref.read(clockProvider).now());
       await shelf.setStatus(userId: user.id, bookId: book.id, status: s, today: today);
       if (context.mounted) {
         showSnack(context, switch (s) {
@@ -353,7 +354,7 @@ class _ShelfCard extends ConsumerWidget {
   }
 
   Future<void> _editDate(BuildContext context, WidgetRef ref, UserBookRow e, {required bool start}) async {
-    final today = parseDay(ref.read(todayProvider));
+    final today = parseDay(localDateString(ref.read(clockProvider).now()));
     final currentValue = start ? e.startedOn : e.finishedOn;
     final picked = await showDatePicker(
       context: context,
