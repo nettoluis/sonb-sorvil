@@ -123,11 +123,7 @@ impl<T: serde::Serialize> IntoResponse for Json<T> {
 fn json_rejection(rejection: JsonRejection) -> ApiError {
     let status = rejection.status();
     if status == StatusCode::PAYLOAD_TOO_LARGE {
-        return ApiError::new(
-            status,
-            "payload_too_large",
-            "Requisição grande demais.",
-        );
+        return ApiError::new(status, "payload_too_large", "Requisição grande demais.");
     }
     if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
         return ApiError::new(
@@ -161,10 +157,7 @@ pub async fn normalize_layer_errors(response: Response) -> Response {
         StatusCode::NOT_FOUND => ("not_found", "Rota não encontrada."),
         StatusCode::METHOD_NOT_ALLOWED => ("method_not_allowed", "Método não permitido."),
         StatusCode::PAYLOAD_TOO_LARGE => ("payload_too_large", "Requisição grande demais."),
-        StatusCode::REQUEST_TIMEOUT => (
-            "timeout",
-            "A requisição demorou demais. Tente novamente.",
-        ),
+        StatusCode::REQUEST_TIMEOUT => ("timeout", "A requisição demorou demais. Tente novamente."),
         s if s.is_server_error() => ("internal_error", "Erro interno do servidor."),
         _ => ("invalid_request", "Requisição inválida."),
     };

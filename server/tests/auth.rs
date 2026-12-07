@@ -48,7 +48,10 @@ async fn register_login_refresh_logout() {
     // GET /v1/me.
     let (status, me) = h.get("/v1/me", Some(&access)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(me, json!({"id": user_id, "email": "alice@example.com", "display_name": "Alice"}));
+    assert_eq!(
+        me,
+        json!({"id": user_id, "email": "alice@example.com", "display_name": "Alice"})
+    );
     let (status, err) = h.get("/v1/me", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(err["error"]["code"], "unauthorized");
@@ -85,19 +88,31 @@ async fn register_login_refresh_logout() {
 
     // Login: wrong password / unknown email → 401 invalid_credentials.
     let (status, err) = h
-        .post("/v1/auth/login", json!({"email": "alice@example.com", "password": "errada123"}), None)
+        .post(
+            "/v1/auth/login",
+            json!({"email": "alice@example.com", "password": "errada123"}),
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(err["error"]["code"], "invalid_credentials");
     let (status, err) = h
-        .post("/v1/auth/login", json!({"email": "nobody@example.com", "password": PASSWORD}), None)
+        .post(
+            "/v1/auth/login",
+            json!({"email": "nobody@example.com", "password": PASSWORD}),
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(err["error"]["code"], "invalid_credentials");
 
     // Login OK.
     let (status, login) = h
-        .post("/v1/auth/login", json!({"email": "Alice@example.com", "password": PASSWORD}), None)
+        .post(
+            "/v1/auth/login",
+            json!({"email": "Alice@example.com", "password": PASSWORD}),
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{login}");
     assert_eq!(login["user"]["id"], user_id.as_str());
@@ -105,7 +120,9 @@ async fn register_login_refresh_logout() {
     let r1 = login["refresh_token"].as_str().unwrap().to_string();
 
     // Refresh rotates the refresh token.
-    let (status, refreshed) = h.post("/v1/auth/refresh", json!({"refresh_token": r1}), None).await;
+    let (status, refreshed) = h
+        .post("/v1/auth/refresh", json!({"refresh_token": r1}), None)
+        .await;
     assert_eq!(status, StatusCode::OK, "{refreshed}");
     assert_eq!(refreshed["user"]["id"], user_id.as_str());
     assert_eq!(refreshed["expires_in"], 900);
@@ -116,17 +133,29 @@ async fn register_login_refresh_logout() {
     assert_eq!(status, StatusCode::OK);
 
     // Logout → 204, then the token no longer refreshes.
-    let (status, body) = h.post("/v1/auth/logout", json!({"refresh_token": r2}), None).await;
+    let (status, body) = h
+        .post("/v1/auth/logout", json!({"refresh_token": r2}), None)
+        .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(body.is_null());
-    let (status, err) = h.post("/v1/auth/refresh", json!({"refresh_token": r2}), None).await;
+    let (status, err) = h
+        .post("/v1/auth/refresh", json!({"refresh_token": r2}), None)
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(err["error"]["code"], "invalid_refresh_token");
 
     // Logout is idempotent; unknown token refresh → 401.
-    let (status, _) = h.post("/v1/auth/logout", json!({"refresh_token": r2}), None).await;
+    let (status, _) = h
+        .post("/v1/auth/logout", json!({"refresh_token": r2}), None)
+        .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = h.post("/v1/auth/refresh", json!({"refresh_token": "garbage"}), None).await;
+    let (status, _) = h
+        .post(
+            "/v1/auth/refresh",
+            json!({"refresh_token": "garbage"}),
+            None,
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
@@ -137,26 +166,56 @@ async fn refresh_reuse_revokes_family() {
 
     // A second, independent session (family) for the same user.
     let (_, other) = h
-        .post("/v1/auth/login", json!({"email": u.email, "password": PASSWORD}), None)
+        .post(
+            "/v1/auth/login",
+            json!({"email": u.email, "password": PASSWORD}),
+            None,
+        )
         .await;
     let other_refresh = other["refresh_token"].as_str().unwrap().to_string();
 
-    let (status, b) = h.post("/v1/auth/refresh", json!({"refresh_token": u.refresh}), None).await;
+    let (status, b) = h
+        .post(
+            "/v1/auth/refresh",
+            json!({"refresh_token": u.refresh}),
+            None,
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
     let r2 = b["refresh_token"].as_str().unwrap().to_string();
-    let (status, b) = h.post("/v1/auth/refresh", json!({"refresh_token": r2}), None).await;
+    let (status, b) = h
+        .post("/v1/auth/refresh", json!({"refresh_token": r2}), None)
+        .await;
     assert_eq!(status, StatusCode::OK);
     let r3 = b["refresh_token"].as_str().unwrap().to_string();
 
     // Reusing the already-rotated r1 → 401 and the whole family is revoked.
-    let (status, err) = h.post("/v1/auth/refresh", json!({"refresh_token": u.refresh}), None).await;
+    let (status, err) = h
+        .post(
+            "/v1/auth/refresh",
+            json!({"refresh_token": u.refresh}),
+            None,
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(err["error"]["code"], "invalid_refresh_token");
-    let (status, _) = h.post("/v1/auth/refresh", json!({"refresh_token": r3}), None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "latest token of the family is revoked too");
+    let (status, _) = h
+        .post("/v1/auth/refresh", json!({"refresh_token": r3}), None)
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "latest token of the family is revoked too"
+    );
 
     // The other family is unaffected.
-    let (status, _) = h.post("/v1/auth/refresh", json!({"refresh_token": other_refresh}), None).await;
+    let (status, _) = h
+        .post(
+            "/v1/auth/refresh",
+            json!({"refresh_token": other_refresh}),
+            None,
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -168,7 +227,13 @@ async fn expired_refresh_token_rejected() {
         .execute(&h.state.db)
         .await
         .unwrap();
-    let (status, err) = h.post("/v1/auth/refresh", json!({"refresh_token": u.refresh}), None).await;
+    let (status, err) = h
+        .post(
+            "/v1/auth/refresh",
+            json!({"refresh_token": u.refresh}),
+            None,
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(err["error"]["code"], "invalid_refresh_token");
 }
@@ -177,7 +242,8 @@ async fn expired_refresh_token_rejected() {
 async fn invite_code_required_when_set() {
     let h = TestApp::with_registration_code("amigos-2026").await;
     let body = |code: Option<&str>| {
-        let mut b = json!({"email": "alice@example.com", "password": PASSWORD, "display_name": "Alice"});
+        let mut b =
+            json!({"email": "alice@example.com", "password": PASSWORD, "display_name": "Alice"});
         if let Some(c) = code {
             b["invite_code"] = json!(c);
         }
@@ -186,10 +252,14 @@ async fn invite_code_required_when_set() {
     let (status, err) = h.post("/v1/auth/register", body(None), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(err["error"]["code"], "invalid_invite");
-    let (status, err) = h.post("/v1/auth/register", body(Some("errado")), None).await;
+    let (status, err) = h
+        .post("/v1/auth/register", body(Some("errado")), None)
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(err["error"]["code"], "invalid_invite");
-    let (status, ok) = h.post("/v1/auth/register", body(Some("amigos-2026")), None).await;
+    let (status, ok) = h
+        .post("/v1/auth/register", body(Some("amigos-2026")), None)
+        .await;
     assert_eq!(status, StatusCode::CREATED, "{ok}");
 
     // Without REGISTRATION_CODE, any (or no) invite code is accepted.
@@ -210,7 +280,13 @@ async fn login_rate_limited() {
 
     for i in 0..10 {
         let (status, _) = h
-            .request(Method::POST, "/v1/auth/login", Some(login(&u.email, "errada123")), None, ip_a)
+            .request(
+                Method::POST,
+                "/v1/auth/login",
+                Some(login(&u.email, "errada123")),
+                None,
+                ip_a,
+            )
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "attempt {i}");
     }
@@ -218,24 +294,48 @@ async fn login_rate_limited() {
     // and a different source port.
     let ip_a_other_port: SocketAddr = "10.0.0.1:6000".parse().unwrap();
     let (status, err) = h
-        .request(Method::POST, "/v1/auth/login", Some(login(&u.email, PASSWORD)), None, ip_a_other_port)
+        .request(
+            Method::POST,
+            "/v1/auth/login",
+            Some(login(&u.email, PASSWORD)),
+            None,
+            ip_a_other_port,
+        )
         .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(err["error"]["code"], "rate_limited");
     // Email matching is case-insensitive.
     let (status, _) = h
-        .request(Method::POST, "/v1/auth/login", Some(login("ALICE@example.com", PASSWORD)), None, ip_a)
+        .request(
+            Method::POST,
+            "/v1/auth/login",
+            Some(login("ALICE@example.com", PASSWORD)),
+            None,
+            ip_a,
+        )
         .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
     // Other IP, same email → allowed.
     let (status, _) = h
-        .request(Method::POST, "/v1/auth/login", Some(login(&u.email, PASSWORD)), None, ip_b)
+        .request(
+            Method::POST,
+            "/v1/auth/login",
+            Some(login(&u.email, PASSWORD)),
+            None,
+            ip_b,
+        )
         .await;
     assert_eq!(status, StatusCode::OK);
     // Same IP, other email → not limited (401 because the user does not exist).
     let (status, _) = h
-        .request(Method::POST, "/v1/auth/login", Some(login("bob@example.com", PASSWORD)), None, ip_a)
+        .request(
+            Method::POST,
+            "/v1/auth/login",
+            Some(login("bob@example.com", PASSWORD)),
+            None,
+            ip_a,
+        )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

@@ -104,7 +104,10 @@ impl TestApp {
             Value::Null
         } else {
             serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-                panic!("non-JSON body ({status}): {}", String::from_utf8_lossy(&bytes))
+                panic!(
+                    "non-JSON body ({status}): {}",
+                    String::from_utf8_lossy(&bytes)
+                )
             })
         };
         (status, value)
@@ -179,7 +182,12 @@ pub fn empty_changes() -> Value {
     json!({"books": [], "user_books": [], "reading_sessions": [], "user_settings": []})
 }
 
-pub fn changes(books: Vec<Value>, user_books: Vec<Value>, sessions: Vec<Value>, settings: Vec<Value>) -> Value {
+pub fn changes(
+    books: Vec<Value>,
+    user_books: Vec<Value>,
+    sessions: Vec<Value>,
+    settings: Vec<Value>,
+) -> Value {
     json!({
         "books": books,
         "user_books": user_books,

@@ -107,7 +107,10 @@ pub async fn register(
         ));
     }
     if req.password.len() > MAX_PASSWORD_BYTES {
-        return Err(ApiError::bad_request("weak_password", "Senha longa demais."));
+        return Err(ApiError::bad_request(
+            "weak_password",
+            "Senha longa demais.",
+        ));
     }
     if display_name.is_empty() || display_name.chars().count() > MAX_DISPLAY_NAME_CHARS {
         return Err(ApiError::bad_request(
@@ -191,12 +194,11 @@ pub async fn login(
     if req.password.len() > MAX_PASSWORD_BYTES {
         return Err(invalid_credentials());
     }
-    let row: Option<UserWithHash> = sqlx::query_as(
-        "SELECT id, email, display_name, password_hash FROM users WHERE email = ?",
-    )
-    .bind(&email)
-    .fetch_optional(&state.db)
-    .await?;
+    let row: Option<UserWithHash> =
+        sqlx::query_as("SELECT id, email, display_name, password_hash FROM users WHERE email = ?")
+            .bind(&email)
+            .fetch_optional(&state.db)
+            .await?;
     let ok = password::verify_password(
         state.passwords.clone(),
         req.password,

@@ -17,7 +17,12 @@ const ISBN_A: &str = "9780306406157";
 const ISBN_B: &str = "9780804429573";
 
 fn isbn_book(isbn13: &str, created_by: &str, modified_at: i64, title: &str) -> Value {
-    let mut b = book_json(&book_id_for_isbn13(isbn13).to_string(), created_by, modified_at, title);
+    let mut b = book_json(
+        &book_id_for_isbn13(isbn13).to_string(),
+        created_by,
+        modified_at,
+        title,
+    );
     b["isbn13"] = json!(isbn13);
     b
 }
@@ -66,7 +71,12 @@ async fn sync_push_then_pull_roundtrip() {
         .sync(
             &alice.access,
             0,
-            changes(vec![book.clone()], vec![ub.clone()], vec![session.clone()], vec![settings.clone()]),
+            changes(
+                vec![book.clone()],
+                vec![ub.clone()],
+                vec![session.clone()],
+                vec![settings.clone()],
+            ),
         )
         .await;
     assert_eq!(conflicts(&resp), Vec::<Value>::new());
@@ -97,8 +107,12 @@ async fn sync_push_then_pull_roundtrip() {
     // Optional fields may be omitted; defaults are applied.
     let ub2_book = new_uuid7();
     let minimal = changes(
-        vec![json!({"id": ub2_book, "modified_at": 5, "title": "Mínimo", "authors": [], "created_by": alice.user_id})],
-        vec![json!({"id": "11111111-1111-7111-8111-111111111111", "modified_at": 5, "book_id": ub2_book, "status": "want_to_read"})],
+        vec![
+            json!({"id": ub2_book, "modified_at": 5, "title": "Mínimo", "authors": [], "created_by": alice.user_id}),
+        ],
+        vec![
+            json!({"id": "11111111-1111-7111-8111-111111111111", "modified_at": 5, "book_id": ub2_book, "status": "want_to_read"}),
+        ],
         vec![],
         vec![],
     );
@@ -115,7 +129,13 @@ async fn sync_push_then_pull_roundtrip() {
 #[tokio::test]
 async fn sync_requires_auth_and_limits_rows() {
     let h = TestApp::new().await;
-    let (status, err) = h.post("/v1/sync", json!({"cursor": 0, "changes": empty_changes()}), None).await;
+    let (status, err) = h
+        .post(
+            "/v1/sync",
+            json!({"cursor": 0, "changes": empty_changes()}),
+            None,
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(err["error"]["code"], "unauthorized");
 
@@ -173,12 +193,18 @@ async fn lww_newer_wins_older_ignored_tie_keeps_stored() {
     assert_eq!(conflicts(&r), Vec::<Value>::new());
     assert_eq!(find(&r, "books", &id).unwrap()["title"], "v2");
     assert_eq!(find(&r, "user_books", &ub_id).unwrap()["status"], "reading");
-    assert_eq!(find(&r, "user_settings", &alice.user_id).unwrap()["daily_goal_pages"], 25);
+    assert_eq!(
+        find(&r, "user_settings", &alice.user_id).unwrap()["daily_goal_pages"],
+        25
+    );
     let c2 = r["cursor"].as_i64().unwrap();
     assert!(c2 > c1);
 
     // Older is ignored (no conflict, nothing new to pull), tie keeps stored.
-    for (modified_at, title, status, goal) in [(1_500, "old", "finished", 1), (2_000, "tie", "abandoned", 2)] {
+    for (modified_at, title, status, goal) in [
+        (1_500, "old", "finished", 1),
+        (2_000, "tie", "abandoned", 2),
+    ] {
         let r = h
             .sync(
                 &alice.access,
@@ -200,8 +226,14 @@ async fn lww_newer_wins_older_ignored_tie_keeps_stored() {
     let all = &pages[0];
     assert_eq!(find(all, "books", &id).unwrap()["title"], "v2");
     assert_eq!(find(all, "books", &id).unwrap()["modified_at"], 2_000);
-    assert_eq!(find(all, "user_books", &ub_id).unwrap()["status"], "reading");
-    assert_eq!(find(all, "user_settings", &alice.user_id).unwrap()["daily_goal_pages"], 25);
+    assert_eq!(
+        find(all, "user_books", &ub_id).unwrap()["status"],
+        "reading"
+    );
+    assert_eq!(
+        find(all, "user_settings", &alice.user_id).unwrap()["daily_goal_pages"],
+        25
+    );
 }
 
 #[tokio::test]
@@ -216,7 +248,14 @@ async fn sync_pagination_has_more_no_rows_lost() {
         .collect();
     let ubs: Vec<Value> = book_ids
         .iter()
-        .map(|b| user_book_json(&user_book_id(&alice.user_id, b).to_string(), b, 1_000, "reading"))
+        .map(|b| {
+            user_book_json(
+                &user_book_id(&alice.user_id, b).to_string(),
+                b,
+                1_000,
+                "reading",
+            )
+        })
         .collect();
     let sessions: Vec<Value> = book_ids
         .iter()
@@ -226,7 +265,12 @@ async fn sync_pagination_has_more_no_rows_lost() {
     // Push 1,200 rows in batches of ≤ 500, books first.
     let batches = [
         changes(books, ubs[..100].to_vec(), vec![], vec![]),
-        changes(vec![], ubs[100..].to_vec(), sessions[..200].to_vec(), vec![]),
+        changes(
+            vec![],
+            ubs[100..].to_vec(),
+            sessions[..200].to_vec(),
+            vec![],
+        ),
         changes(vec![], vec![], sessions[200..].to_vec(), vec![]),
     ];
     let mut cursor = 0;
@@ -241,21 +285,37 @@ async fn sync_pagination_has_more_no_rows_lost() {
     assert_eq!(pages.len(), 3);
     let sizes: Vec<usize> = pages.iter().map(|p| rows_of(p).len()).collect();
     assert_eq!(sizes, vec![500, 500, 200]);
-    let more: Vec<bool> = pages.iter().map(|p| p["has_more"].as_bool().unwrap()).collect();
+    let more: Vec<bool> = pages
+        .iter()
+        .map(|p| p["has_more"].as_bool().unwrap())
+        .collect();
     assert_eq!(more, vec![true, true, false]);
-    let cursors: Vec<i64> = pages.iter().map(|p| p["cursor"].as_i64().unwrap()).collect();
+    let cursors: Vec<i64> = pages
+        .iter()
+        .map(|p| p["cursor"].as_i64().unwrap())
+        .collect();
     assert!(cursors.windows(2).all(|w| w[0] < w[1]), "{cursors:?}");
     assert_eq!(last_cursor, cursor);
 
     let mut seen = HashSet::new();
     for p in &pages {
         for (table, row) in rows_of(p) {
-            assert!(seen.insert((table, row["id"].as_str().unwrap().to_string())), "duplicate row");
+            assert!(
+                seen.insert((table, row["id"].as_str().unwrap().to_string())),
+                "duplicate row"
+            );
         }
     }
     assert_eq!(seen.len(), 1_200);
     let count = |t: &str| seen.iter().filter(|(table, _)| table == t).count();
-    assert_eq!((count("books"), count("user_books"), count("reading_sessions")), (400, 400, 400));
+    assert_eq!(
+        (
+            count("books"),
+            count("user_books"),
+            count("reading_sessions")
+        ),
+        (400, 400, 400)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -311,12 +371,17 @@ async fn concurrent_syncs_no_gap_below_cursor() {
                         book_json(&id, &user_id, 1_000 + (round * PER_ROUND + i) as i64, "w")
                     })
                     .collect();
-                let r = h.sync(&token, cursor, changes(books, vec![], vec![], vec![])).await;
+                let r = h
+                    .sync(&token, cursor, changes(books, vec![], vec![], vec![]))
+                    .await;
                 assert_eq!(r["conflicts"], json!([]));
                 let new_cursor = r["cursor"].as_i64().unwrap();
                 assert!(new_cursor >= cursor);
                 for (_, row) in rows_of(&r) {
-                    assert!(seen.insert(row["id"].as_str().unwrap().to_string()), "writer got a row twice");
+                    assert!(
+                        seen.insert(row["id"].as_str().unwrap().to_string()),
+                        "writer got a row twice"
+                    );
                 }
                 cursor = new_cursor;
                 // Drain pages so the cursor stays complete.
@@ -349,7 +414,10 @@ async fn concurrent_syncs_no_gap_below_cursor() {
         let (pages, _) = h.pull_all(&token, cursor).await;
         for p in &pages {
             for (_, row) in rows_of(p) {
-                assert!(seen.insert(row["id"].as_str().unwrap().to_string()), "gap/dup below cursor");
+                assert!(
+                    seen.insert(row["id"].as_str().unwrap().to_string()),
+                    "gap/dup below cursor"
+                );
             }
         }
         assert_eq!(seen, all);
@@ -411,9 +479,21 @@ async fn sessions_are_user_scoped() {
         .collect();
     got.sort();
     let mut want = vec![
-        ("reading_sessions".to_string(), session_id.clone(), "forbidden".to_string()),
-        ("user_books".to_string(), ub_id.clone(), "forbidden".to_string()),
-        ("user_settings".to_string(), alice.user_id.clone(), "forbidden".to_string()),
+        (
+            "reading_sessions".to_string(),
+            session_id.clone(),
+            "forbidden".to_string(),
+        ),
+        (
+            "user_books".to_string(),
+            ub_id.clone(),
+            "forbidden".to_string(),
+        ),
+        (
+            "user_settings".to_string(),
+            alice.user_id.clone(),
+            "forbidden".to_string(),
+        ),
     ];
     want.sort();
     assert_eq!(got, want);
@@ -424,17 +504,35 @@ async fn sessions_are_user_scoped() {
     let mut s = session_json(&bob_session, &book_id, 1_000, 5);
     s["user_id"] = json!(alice.user_id);
     let r = h
-        .sync(&bob.access, bob_cursor, changes(vec![], vec![], vec![s], vec![settings_json(&bob.user_id, 1_000, 40)]))
+        .sync(
+            &bob.access,
+            bob_cursor,
+            changes(
+                vec![],
+                vec![],
+                vec![s],
+                vec![settings_json(&bob.user_id, 1_000, 40)],
+            ),
+        )
         .await;
     assert_eq!(conflicts(&r), Vec::<Value>::new());
-    assert!(find(&r, "reading_sessions", &bob_session).unwrap().get("user_id").is_none());
+    assert!(find(&r, "reading_sessions", &bob_session)
+        .unwrap()
+        .get("user_id")
+        .is_none());
 
     // Alice's data is untouched and she never sees Bob's private rows.
     let (pages, _) = h.pull_all(&alice.access, 0).await;
     let a = &pages[0];
-    assert_eq!(find(a, "reading_sessions", &session_id).unwrap()["pages"], 10);
+    assert_eq!(
+        find(a, "reading_sessions", &session_id).unwrap()["pages"],
+        10
+    );
     assert_eq!(find(a, "user_books", &ub_id).unwrap()["status"], "reading");
-    assert_eq!(find(a, "user_settings", &alice.user_id).unwrap()["daily_goal_pages"], 15);
+    assert_eq!(
+        find(a, "user_settings", &alice.user_id).unwrap()["daily_goal_pages"],
+        15
+    );
     assert!(find(a, "reading_sessions", &bob_session).is_none());
     assert!(find(a, "user_settings", &bob.user_id).is_none());
 }
@@ -488,7 +586,16 @@ async fn missing_book_conflict() {
     // carrying the current server version.
     let stored = find(&r, "reading_sessions", &s_id).unwrap().clone();
     let r = h
-        .sync(&alice.access, 0, changes(vec![], vec![], vec![session_json(&s_id, &new_uuid7(), 2_000, 7)], vec![]))
+        .sync(
+            &alice.access,
+            0,
+            changes(
+                vec![],
+                vec![],
+                vec![session_json(&s_id, &new_uuid7(), 2_000, 7)],
+                vec![],
+            ),
+        )
         .await;
     let c = conflicts(&r);
     assert_eq!(c.len(), 1);
@@ -505,35 +612,67 @@ async fn bad_id_conflict_on_insert_only() {
     let wrong = new_uuid7();
     let mut b = book_json(&wrong, &alice.user_id, 1_000, "Errado");
     b["isbn13"] = json!(ISBN_A);
-    let r = h.sync(&alice.access, 0, changes(vec![b], vec![], vec![], vec![])).await;
-    assert_eq!(conflicts(&r), vec![json!({"table": "books", "id": wrong, "reason": "bad_id"})]);
+    let r = h
+        .sync(&alice.access, 0, changes(vec![b], vec![], vec![], vec![]))
+        .await;
+    assert_eq!(
+        conflicts(&r),
+        vec![json!({"table": "books", "id": wrong, "reason": "bad_id"})]
+    );
     assert_eq!(rows_of(&r).len(), 0);
 
     // Invalid ISBN-13 → invalid_isbn (checked before bad_id).
     let bad = new_uuid7();
     let mut b = book_json(&bad, &alice.user_id, 1_000, "ISBN ruim");
     b["isbn13"] = json!("9780306406158");
-    let r = h.sync(&alice.access, 0, changes(vec![b], vec![], vec![], vec![])).await;
-    assert_eq!(conflicts(&r), vec![json!({"table": "books", "id": bad, "reason": "invalid_isbn"})]);
+    let r = h
+        .sync(&alice.access, 0, changes(vec![b], vec![], vec![], vec![]))
+        .await;
+    assert_eq!(
+        conflicts(&r),
+        vec![json!({"table": "books", "id": bad, "reason": "invalid_isbn"})]
+    );
 
     // Derived id → accepted; later updates are fine.
     let good = isbn_book(ISBN_A, &alice.user_id, 1_000, "Certo");
-    let r = h.sync(&alice.access, 0, changes(vec![good.clone()], vec![], vec![], vec![])).await;
+    let r = h
+        .sync(
+            &alice.access,
+            0,
+            changes(vec![good.clone()], vec![], vec![], vec![]),
+        )
+        .await;
     assert_eq!(conflicts(&r), Vec::<Value>::new());
     let mut upd = good.clone();
     upd["modified_at"] = json!(2_000);
     upd["title"] = json!("Certo v2");
-    let r = h.sync(&alice.access, 0, changes(vec![upd], vec![], vec![], vec![])).await;
+    let r = h
+        .sync(&alice.access, 0, changes(vec![upd], vec![], vec![], vec![]))
+        .await;
     assert_eq!(conflicts(&r), Vec::<Value>::new());
-    assert_eq!(find(&r, "books", good["id"].as_str().unwrap()).unwrap()["title"], "Certo v2");
+    assert_eq!(
+        find(&r, "books", good["id"].as_str().unwrap()).unwrap()["title"],
+        "Certo v2"
+    );
 
     // Update of an existing random-id book that gains an ISBN → no bad_id.
     let manual = new_uuid7();
-    h.sync(&alice.access, 0, changes(vec![book_json(&manual, &alice.user_id, 1_000, "Manual")], vec![], vec![], vec![]))
-        .await;
+    h.sync(
+        &alice.access,
+        0,
+        changes(
+            vec![book_json(&manual, &alice.user_id, 1_000, "Manual")],
+            vec![],
+            vec![],
+            vec![],
+        ),
+    )
+    .await;
     let mut m = book_json(&manual, &alice.user_id, 2_000, "Manual");
     m["isbn13"] = json!(ISBN_B);
-    let r = h.sync(&alice.access, 0, changes(vec![m], vec![], vec![], vec![])).await;
+    let r = h
+        .sync(&alice.access, 0, changes(vec![m], vec![], vec![], vec![]))
+        .await;
     assert_eq!(conflicts(&r), Vec::<Value>::new());
 }
 
@@ -544,24 +683,47 @@ async fn adding_isbn_to_random_id_book_allowed() {
     let bob = h.register("bob@example.com").await;
     let manual = new_uuid7();
     let r = h
-        .sync(&alice.access, 0, changes(vec![book_json(&manual, &alice.user_id, 1_000, "Manual")], vec![], vec![], vec![]))
+        .sync(
+            &alice.access,
+            0,
+            changes(
+                vec![book_json(&manual, &alice.user_id, 1_000, "Manual")],
+                vec![],
+                vec![],
+                vec![],
+            ),
+        )
         .await;
     let c = r["cursor"].as_i64().unwrap();
 
     let mut m = book_json(&manual, &alice.user_id, 2_000, "Manual");
     m["isbn13"] = json!(ISBN_A);
     m["isbn10"] = json!("0306406152");
-    let r = h.sync(&alice.access, c, changes(vec![m.clone()], vec![], vec![], vec![])).await;
+    let r = h
+        .sync(
+            &alice.access,
+            c,
+            changes(vec![m.clone()], vec![], vec![], vec![]),
+        )
+        .await;
     assert_eq!(conflicts(&r), Vec::<Value>::new());
     assert_eq!(r["changes"]["books"], json!([m]));
 
     // The random-id book is now canonical for that ISBN: a derived-id insert
     // by someone else is told to use it.
     let derived = isbn_book(ISBN_A, &bob.user_id, 3_000, "Duplicado");
-    let r = h.sync(&bob.access, 0, changes(vec![derived.clone()], vec![], vec![], vec![])).await;
+    let r = h
+        .sync(
+            &bob.access,
+            0,
+            changes(vec![derived.clone()], vec![], vec![], vec![]),
+        )
+        .await;
     assert_eq!(
         conflicts(&r),
-        vec![json!({"table": "books", "id": derived["id"], "reason": "isbn_exists", "canonical_id": manual})]
+        vec![
+            json!({"table": "books", "id": derived["id"], "reason": "isbn_exists", "canonical_id": manual})
+        ]
     );
 }
 
@@ -594,7 +756,13 @@ async fn isbn_exists_conflict_returns_canonical_and_server_row() {
     // Manual book gains an ISBN that another book already has.
     let mut m = book_json(&manual, &alice.user_id, 2_000, "Manual com ISBN");
     m["isbn13"] = json!(ISBN_A);
-    let r = h.sync(&alice.access, 0, changes(vec![m.clone()], vec![], vec![], vec![])).await;
+    let r = h
+        .sync(
+            &alice.access,
+            0,
+            changes(vec![m.clone()], vec![], vec![], vec![]),
+        )
+        .await;
     assert_eq!(
         conflicts(&r),
         vec![json!({
@@ -611,10 +779,14 @@ async fn isbn_exists_conflict_returns_canonical_and_server_row() {
     let fresh = new_uuid7();
     let mut f = book_json(&fresh, &bob.user_id, 1_000, "Outro");
     f["isbn13"] = json!(ISBN_A);
-    let r = h.sync(&bob.access, 0, changes(vec![f], vec![], vec![], vec![])).await;
+    let r = h
+        .sync(&bob.access, 0, changes(vec![f], vec![], vec![], vec![]))
+        .await;
     assert_eq!(
         conflicts(&r),
-        vec![json!({"table": "books", "id": fresh, "reason": "isbn_exists", "canonical_id": canonical})]
+        vec![
+            json!({"table": "books", "id": fresh, "reason": "isbn_exists", "canonical_id": canonical})
+        ]
     );
 
     // Client-side resolution deletes the duplicate; the tombstone (still
@@ -622,7 +794,13 @@ async fn isbn_exists_conflict_returns_canonical_and_server_row() {
     let mut tomb = m.clone();
     tomb["modified_at"] = json!(3_000);
     tomb["deleted"] = json!(true);
-    let r = h.sync(&alice.access, 0, changes(vec![tomb.clone()], vec![], vec![], vec![])).await;
+    let r = h
+        .sync(
+            &alice.access,
+            0,
+            changes(vec![tomb.clone()], vec![], vec![], vec![]),
+        )
+        .await;
     assert_eq!(conflicts(&r), Vec::<Value>::new());
     assert_eq!(find(&r, "books", &manual).unwrap(), &tomb);
 }
@@ -634,14 +812,25 @@ async fn only_creator_deletes_book() {
     let bob = h.register("bob@example.com").await;
     let id = new_uuid7();
     let r = h
-        .sync(&alice.access, 0, changes(vec![book_json(&id, &alice.user_id, 1_000, "Da Alice")], vec![], vec![], vec![]))
+        .sync(
+            &alice.access,
+            0,
+            changes(
+                vec![book_json(&id, &alice.user_id, 1_000, "Da Alice")],
+                vec![],
+                vec![],
+                vec![],
+            ),
+        )
         .await;
     let stored = find(&r, "books", &id).unwrap().clone();
 
     // Bob cannot delete it.
     let mut del = book_json(&id, &bob.user_id, 2_000, "Da Alice");
     del["deleted"] = json!(true);
-    let r = h.sync(&bob.access, 0, changes(vec![del], vec![], vec![], vec![])).await;
+    let r = h
+        .sync(&bob.access, 0, changes(vec![del], vec![], vec![], vec![]))
+        .await;
     assert_eq!(
         conflicts(&r),
         vec![json!({"table": "books", "id": id, "reason": "forbidden", "server_row": stored})]
@@ -649,7 +838,16 @@ async fn only_creator_deletes_book() {
 
     // Bob may edit the shared catalog entry; created_by stays Alice.
     let r = h
-        .sync(&bob.access, 0, changes(vec![book_json(&id, &bob.user_id, 2_000, "Corrigido")], vec![], vec![], vec![]))
+        .sync(
+            &bob.access,
+            0,
+            changes(
+                vec![book_json(&id, &bob.user_id, 2_000, "Corrigido")],
+                vec![],
+                vec![],
+                vec![],
+            ),
+        )
         .await;
     assert_eq!(conflicts(&r), Vec::<Value>::new());
     let row = find(&r, "books", &id).unwrap();
@@ -659,14 +857,32 @@ async fn only_creator_deletes_book() {
     // Bob cannot create a book in Alice's name.
     let forged = new_uuid7();
     let r = h
-        .sync(&bob.access, 0, changes(vec![book_json(&forged, &alice.user_id, 1_000, "Forjado")], vec![], vec![], vec![]))
+        .sync(
+            &bob.access,
+            0,
+            changes(
+                vec![book_json(&forged, &alice.user_id, 1_000, "Forjado")],
+                vec![],
+                vec![],
+                vec![],
+            ),
+        )
         .await;
-    assert_eq!(conflicts(&r), vec![json!({"table": "books", "id": forged, "reason": "forbidden"})]);
+    assert_eq!(
+        conflicts(&r),
+        vec![json!({"table": "books", "id": forged, "reason": "forbidden"})]
+    );
 
     // Alice can delete it.
     let mut del = book_json(&id, &alice.user_id, 3_000, "Corrigido");
     del["deleted"] = json!(true);
-    let r = h.sync(&alice.access, 0, changes(vec![del.clone()], vec![], vec![], vec![])).await;
+    let r = h
+        .sync(
+            &alice.access,
+            0,
+            changes(vec![del.clone()], vec![], vec![], vec![]),
+        )
+        .await;
     assert_eq!(conflicts(&r), Vec::<Value>::new());
     assert_eq!(find(&r, "books", &id).unwrap(), &del);
 }
@@ -685,7 +901,12 @@ async fn two_users_same_isbn_offline_converge() {
             isbn_book(ISBN_A, &alice.user_id, 1_000, "A por Alice"),
             isbn_book(ISBN_B, &alice.user_id, 5_000, "B por Alice"),
         ],
-        vec![user_book_json(&user_book_id(&alice.user_id, &book_a).to_string(), &book_a, 1_000, "reading")],
+        vec![user_book_json(
+            &user_book_id(&alice.user_id, &book_a).to_string(),
+            &book_a,
+            1_000,
+            "reading",
+        )],
         vec![session_json(&new_uuid7(), &book_a, 1_000, 30)],
         vec![],
     );
@@ -694,7 +915,12 @@ async fn two_users_same_isbn_offline_converge() {
             isbn_book(ISBN_A, &bob.user_id, 2_000, "A por Bob"), // newer → wins
             isbn_book(ISBN_B, &bob.user_id, 4_000, "B por Bob"), // older → ignored
         ],
-        vec![user_book_json(&user_book_id(&bob.user_id, &book_a).to_string(), &book_a, 2_000, "finished")],
+        vec![user_book_json(
+            &user_book_id(&bob.user_id, &book_a).to_string(),
+            &book_a,
+            2_000,
+            "finished",
+        )],
         vec![session_json(&new_uuid7(), &book_a, 2_000, 10)],
         vec![],
     );
@@ -702,8 +928,18 @@ async fn two_users_same_isbn_offline_converge() {
     let ra = h.sync(&alice.access, 0, alice_changes).await;
     assert_eq!(conflicts(&ra), Vec::<Value>::new());
     let rb = h.sync(&bob.access, 0, bob_changes).await;
-    assert_eq!(conflicts(&rb), Vec::<Value>::new(), "same ISBN from two users is not a conflict");
-    let ra2 = h.sync(&alice.access, ra["cursor"].as_i64().unwrap(), empty_changes()).await;
+    assert_eq!(
+        conflicts(&rb),
+        Vec::<Value>::new(),
+        "same ISBN from two users is not a conflict"
+    );
+    let ra2 = h
+        .sync(
+            &alice.access,
+            ra["cursor"].as_i64().unwrap(),
+            empty_changes(),
+        )
+        .await;
     assert_eq!(find(&ra2, "books", &book_a).unwrap()["title"], "A por Bob");
 
     // Both converge to the same catalog; created_by is the first creator.
@@ -720,7 +956,16 @@ async fn two_users_same_isbn_offline_converge() {
     for (pages, user) in [(&pa, &alice), (&pb, &bob)] {
         let ubs = pages[0]["changes"]["user_books"].as_array().unwrap();
         assert_eq!(ubs.len(), 1);
-        assert_eq!(ubs[0]["id"], user_book_id(&user.user_id, &book_a).to_string());
-        assert_eq!(pages[0]["changes"]["reading_sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            ubs[0]["id"],
+            user_book_id(&user.user_id, &book_a).to_string()
+        );
+        assert_eq!(
+            pages[0]["changes"]["reading_sessions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

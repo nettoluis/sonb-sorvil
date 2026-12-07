@@ -4,7 +4,10 @@
 
 use serde_json::Value;
 
-use super::{get_json, https, parse_year, positive_int, text, BookMeta, BoxFuture, IsbnProvider, ProviderError};
+use super::{
+    get_json, https, parse_year, positive_int, text, BookMeta, BoxFuture, IsbnProvider,
+    ProviderError,
+};
 
 pub struct OpenLibrary {
     client: reqwest::Client,
@@ -57,13 +60,16 @@ impl IsbnProvider for OpenLibrary {
         "openlibrary"
     }
 
-    fn lookup<'a>(&'a self, isbn13: &'a str) -> BoxFuture<'a, Result<Option<BookMeta>, ProviderError>> {
+    fn lookup<'a>(
+        &'a self,
+        isbn13: &'a str,
+    ) -> BoxFuture<'a, Result<Option<BookMeta>, ProviderError>> {
         Box::pin(async move {
             let url = format!(
                 "{}/api/books?bibkeys=ISBN:{isbn13}&format=json&jscmd=data",
                 self.base_url
             );
-            Ok(get_json(&self.client, &url)
+            Ok(get_json(&self.client, &url, &[])
                 .await?
                 .and_then(|v| parse(&v, isbn13)))
         })
@@ -102,11 +108,20 @@ mod tests {
         assert_eq!(m.published_year, Some(1985));
         assert_eq!(m.page_count, Some(274));
         assert_eq!(m.description.as_deref(), Some("Includes index."));
-        assert_eq!(m.cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/1-L.jpg"));
+        assert_eq!(
+            m.cover_url.as_deref(),
+            Some("https://covers.openlibrary.org/b/id/1-L.jpg")
+        );
 
         let mut medium_only = v.clone();
         medium_only["ISBN:9780306406157"]["cover"] = json!({"medium": "http://c/m.jpg"});
-        assert_eq!(parse(&medium_only, "9780306406157").unwrap().cover_url.as_deref(), Some("https://c/m.jpg"));
+        assert_eq!(
+            parse(&medium_only, "9780306406157")
+                .unwrap()
+                .cover_url
+                .as_deref(),
+            Some("https://c/m.jpg")
+        );
     }
 
     #[test]

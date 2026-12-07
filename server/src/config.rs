@@ -74,9 +74,6 @@ impl Config {
         cfg.jwt_secret = non_empty_env("JWT_SECRET");
         cfg.registration_code = non_empty_env("REGISTRATION_CODE");
         cfg.data_dir = non_empty_env("DATA_DIR").map(PathBuf::from);
-        if cfg.registration_code.is_none() && std::env::var_os("REGISTRATION_CODE").is_some() {
-            tracing::warn!("REGISTRATION_CODE is set but empty; registration is open");
-        }
         Ok(cfg)
     }
 }

@@ -3,7 +3,9 @@
 
 use serde_json::Value;
 
-use super::{get_json, https, positive_int, text, year_of, BookMeta, BoxFuture, IsbnProvider, ProviderError};
+use super::{
+    get_json, https, positive_int, text, year_of, BookMeta, BoxFuture, IsbnProvider, ProviderError,
+};
 use crate::isbn::isbn13_to_isbn10;
 
 pub struct GoogleBooks {
@@ -26,10 +28,12 @@ impl GoogleBooks {
 
 fn matches_isbn(info: &Value, isbn13: &str, isbn10: Option<&str>) -> bool {
     info["industryIdentifiers"].as_array().is_some_and(|ids| {
-        ids.iter().filter_map(|i| i["identifier"].as_str()).any(|id| {
-            let id: String = id.chars().filter(|c| *c != '-').collect();
-            id == isbn13 || Some(id.to_ascii_uppercase().as_str()) == isbn10
-        })
+        ids.iter()
+            .filter_map(|i| i["identifier"].as_str())
+            .any(|id| {
+                let id: String = id.chars().filter(|c| *c != '-').collect();
+                id == isbn13 || Some(id.to_ascii_uppercase().as_str()) == isbn10
+            })
     })
 }
 
@@ -64,10 +68,13 @@ impl IsbnProvider for GoogleBooks {
         "googlebooks"
     }
 
-    fn lookup<'a>(&'a self, isbn13: &'a str) -> BoxFuture<'a, Result<Option<BookMeta>, ProviderError>> {
+    fn lookup<'a>(
+        &'a self,
+        isbn13: &'a str,
+    ) -> BoxFuture<'a, Result<Option<BookMeta>, ProviderError>> {
         Box::pin(async move {
             let url = format!("{}/books/v1/volumes?q=isbn:{isbn13}", self.base_url);
-            Ok(get_json(&self.client, &url)
+            Ok(get_json(&self.client, &url, &[])
                 .await?
                 .and_then(|v| parse(&v, isbn13)))
         })
@@ -118,12 +125,21 @@ mod tests {
         assert_eq!(m.page_count, Some(256));
         assert_eq!(m.language.as_deref(), Some("pt-BR"));
         assert_eq!(m.description.as_deref(), Some("Bentinho e Capitu."));
-        assert_eq!(m.cover_url.as_deref(), Some("https://books.google.com/t.jpg"));
+        assert_eq!(
+            m.cover_url.as_deref(),
+            Some("https://books.google.com/t.jpg")
+        );
     }
 
     #[test]
     fn no_items_or_no_match_is_not_found() {
-        assert_eq!(parse(&json!({"kind": "books#volumes", "totalItems": 0}), "9780306406157"), None);
+        assert_eq!(
+            parse(
+                &json!({"kind": "books#volumes", "totalItems": 0}),
+                "9780306406157"
+            ),
+            None
+        );
         let other = json!({"items": [{"volumeInfo": {"title": "X", "industryIdentifiers": [
             {"type": "ISBN_13", "identifier": "9781111111111"}]}}]});
         assert_eq!(parse(&other, "9780306406157"), None);

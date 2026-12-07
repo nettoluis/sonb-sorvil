@@ -62,7 +62,10 @@ impl From<reqwest::Error> for ProviderError {
 pub trait IsbnProvider: Send + Sync {
     fn name(&self) -> &'static str;
     /// `Ok(None)` = definitively not found; `Err` = could not tell.
-    fn lookup<'a>(&'a self, isbn13: &'a str) -> BoxFuture<'a, Result<Option<BookMeta>, ProviderError>>;
+    fn lookup<'a>(
+        &'a self,
+        isbn13: &'a str,
+    ) -> BoxFuture<'a, Result<Option<BookMeta>, ProviderError>>;
 }
 
 /// HTTP client shared by the real providers (rustls + ring, 5 s timeout).
@@ -89,14 +92,16 @@ pub fn default_providers() -> anyhow::Result<Vec<Arc<dyn IsbnProvider>>> {
     ])
 }
 
-/// GET + JSON for providers: 404 → `Ok(None)`, other non-2xx → `Err`.
+/// GET + JSON for providers: 404 (or a status in `also_not_found`) →
+/// `Ok(None)`, other non-2xx → `Err`.
 pub(crate) async fn get_json(
     client: &reqwest::Client,
     url: &str,
+    also_not_found: &[reqwest::StatusCode],
 ) -> Result<Option<Value>, ProviderError> {
     let resp = client.get(url).send().await?;
     let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND {
+    if status == reqwest::StatusCode::NOT_FOUND || also_not_found.contains(&status) {
         return Ok(None);
     }
     if !status.is_success() {
@@ -213,7 +218,11 @@ pub async fn isbn_handler(
             }
             Err(_) => {
                 any_error = true;
-                tracing::warn!(isbn13, provider = provider.name(), "ISBN provider timed out");
+                tracing::warn!(
+                    isbn13,
+                    provider = provider.name(),
+                    "ISBN provider timed out"
+                );
             }
         }
     }

@@ -21,7 +21,11 @@ enum Item {
 
 /// Each table contributes at most `PAGE_SIZE + 1` rows; the global first
 /// `PAGE_SIZE + 1` by seq are necessarily among them.
-pub async fn pull(conn: &mut SqliteConnection, user_id: &str, cursor: i64) -> Result<Page, sqlx::Error> {
+pub async fn pull(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    cursor: i64,
+) -> Result<Page, sqlx::Error> {
     let limit = (PAGE_SIZE + 1) as i64;
     let mut items: Vec<(i64, Item)> = Vec::new();
 
@@ -41,7 +45,11 @@ pub async fn pull(conn: &mut SqliteConnection, user_id: &str, cursor: i64) -> Re
     .bind(limit)
     .fetch_all(&mut *conn)
     .await?;
-    items.extend(user_books.into_iter().map(|r| (r.seq, Item::UserBook(r.row))));
+    items.extend(
+        user_books
+            .into_iter()
+            .map(|r| (r.seq, Item::UserBook(r.row))),
+    );
 
     let sessions: Vec<WithSeq<ReadingSession>> = sqlx::query_as(
         "SELECT * FROM reading_sessions WHERE user_id = ? AND server_seq > ? ORDER BY server_seq LIMIT ?",

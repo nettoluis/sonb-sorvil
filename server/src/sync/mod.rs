@@ -138,7 +138,10 @@ pub struct Changes {
 
 impl Changes {
     pub fn len(&self) -> usize {
-        self.books.len() + self.user_books.len() + self.reading_sessions.len() + self.user_settings.len()
+        self.books.len()
+            + self.user_books.len()
+            + self.reading_sessions.len()
+            + self.user_settings.len()
     }
 
     pub fn is_empty(&self) -> bool {

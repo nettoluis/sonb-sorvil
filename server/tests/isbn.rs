@@ -10,31 +10,67 @@ use common::*;
 use serde_json::{json, Value};
 use sorvil_server::{
     ids::{book_id_for_isbn13, user_book_id},
-    isbn::{isbn13_to_isbn10, is_valid_isbn13, normalize_isbn},
+    isbn::{is_valid_isbn13, isbn13_to_isbn10, normalize_isbn},
     lookup::{BookMeta, BoxFuture, IsbnProvider, ProviderError},
 };
 
 #[test]
 fn isbn_normalize_vectors() {
-    assert_eq!(normalize_isbn("0-306-40615-2").as_deref(), Some("9780306406157"));
-    assert_eq!(normalize_isbn("080442957x").as_deref(), Some("9780804429573"));
-    assert_eq!(normalize_isbn("080442957X").as_deref(), Some("9780804429573"));
-    assert_eq!(normalize_isbn("978-0-306-40615-7").as_deref(), Some("9780306406157"));
-    assert_eq!(normalize_isbn(" 978 0306 40615 7 ").as_deref(), Some("9780306406157"));
+    assert_eq!(
+        normalize_isbn("0-306-40615-2").as_deref(),
+        Some("9780306406157")
+    );
+    assert_eq!(
+        normalize_isbn("080442957x").as_deref(),
+        Some("9780804429573")
+    );
+    assert_eq!(
+        normalize_isbn("080442957X").as_deref(),
+        Some("9780804429573")
+    );
+    assert_eq!(
+        normalize_isbn("978-0-306-40615-7").as_deref(),
+        Some("9780306406157")
+    );
+    assert_eq!(
+        normalize_isbn(" 978 0306 40615 7 ").as_deref(),
+        Some("9780306406157")
+    );
     assert_eq!(normalize_isbn("9780306406158"), None, "bad check digit");
     assert_eq!(normalize_isbn("abc"), None);
     assert_eq!(normalize_isbn(""), None);
-    assert_eq!(normalize_isbn("0306406153"), None, "bad ISBN-10 check digit");
-    assert_eq!(normalize_isbn("03064061X2"), None, "X only allowed as check digit");
+    assert_eq!(
+        normalize_isbn("0306406153"),
+        None,
+        "bad ISBN-10 check digit"
+    );
+    assert_eq!(
+        normalize_isbn("03064061X2"),
+        None,
+        "X only allowed as check digit"
+    );
     assert_eq!(normalize_isbn("97803064061577"), None, "14 digits");
 
     assert!(is_valid_isbn13("9780306406157"));
     assert!(!is_valid_isbn13("9780306406158"));
-    assert!(!is_valid_isbn13("978-0306406157"), "must already be normalized");
+    assert!(
+        !is_valid_isbn13("978-0306406157"),
+        "must already be normalized"
+    );
 
-    assert_eq!(isbn13_to_isbn10("9780306406157").as_deref(), Some("0306406152"));
-    assert_eq!(isbn13_to_isbn10("9780804429573").as_deref(), Some("080442957X"));
-    assert_eq!(isbn13_to_isbn10("9791032305690"), None, "979 has no ISBN-10");
+    assert_eq!(
+        isbn13_to_isbn10("9780306406157").as_deref(),
+        Some("0306406152")
+    );
+    assert_eq!(
+        isbn13_to_isbn10("9780804429573").as_deref(),
+        Some("080442957X")
+    );
+    assert_eq!(
+        isbn13_to_isbn10("9791032305690"),
+        None,
+        "979 has no ISBN-10"
+    );
 }
 
 #[test]
@@ -90,7 +126,10 @@ impl IsbnProvider for MockProvider {
         self.name
     }
 
-    fn lookup<'a>(&'a self, _isbn13: &'a str) -> BoxFuture<'a, Result<Option<BookMeta>, ProviderError>> {
+    fn lookup<'a>(
+        &'a self,
+        _isbn13: &'a str,
+    ) -> BoxFuture<'a, Result<Option<BookMeta>, ProviderError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let out = if self.fail {
             Err(ProviderError::Other("boom".into()))
@@ -143,13 +182,19 @@ async fn isbn_lookup_falls_through_providers_and_caches() {
     assert_eq!(body["created_by"], Value::String(alice.user_id.clone()));
     assert_eq!(body["deleted"], false);
     assert!(body["modified_at"].as_i64().unwrap() > 0);
-    assert_eq!((p1.calls(), p2.calls(), p3.calls(), p4.calls()), (1, 1, 1, 0));
+    assert_eq!(
+        (p1.calls(), p2.calls(), p3.calls(), p4.calls()),
+        (1, 1, 1, 0)
+    );
 
     // Second lookup (by anyone) is served from the local DB.
     let (status, again) = h.get("/v1/isbn/9780306406157", Some(&bob.access)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(again, body);
-    assert_eq!((p1.calls(), p2.calls(), p3.calls(), p4.calls()), (1, 1, 1, 0));
+    assert_eq!(
+        (p1.calls(), p2.calls(), p3.calls(), p4.calls()),
+        (1, 1, 1, 0)
+    );
 
     // The new book reaches other users through sync.
     let pulled = h.sync(&bob.access, 0, empty_changes()).await;
@@ -177,12 +222,20 @@ async fn isbn_lookup_returns_existing_catalog_book_with_that_isbn() {
     let alice = h.register("alice@example.com").await;
     let random_id = new_uuid7();
     let b = book_json(&random_id, &alice.user_id, 1000, "Manual");
-    let resp = h.sync(&alice.access, 0, changes(vec![b.clone()], vec![], vec![], vec![])).await;
+    let resp = h
+        .sync(
+            &alice.access,
+            0,
+            changes(vec![b.clone()], vec![], vec![], vec![]),
+        )
+        .await;
     assert_eq!(resp["conflicts"], json!([]));
     let mut b = b;
     b["modified_at"] = json!(2000);
     b["isbn13"] = json!("9780306406157");
-    let resp = h.sync(&alice.access, 0, changes(vec![b], vec![], vec![], vec![])).await;
+    let resp = h
+        .sync(&alice.access, 0, changes(vec![b], vec![], vec![], vec![]))
+        .await;
     assert_eq!(resp["conflicts"], json!([]));
 
     let (status, body) = h.get("/v1/isbn/0306406152", Some(&alice.access)).await;
@@ -226,7 +279,8 @@ async fn isbn_negative_cache() {
     let id = book_id_for_isbn13("9780306406157").to_string();
     let mut b = book_json(&id, &alice.user_id, 1000, "Criado à mão");
     b["isbn13"] = json!("9780306406157");
-    h.sync(&alice.access, 0, changes(vec![b], vec![], vec![], vec![])).await;
+    h.sync(&alice.access, 0, changes(vec![b], vec![], vec![], vec![]))
+        .await;
     let (status, body) = h.get("/v1/isbn/9780306406157", Some(&alice.access)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["title"], "Criado à mão");

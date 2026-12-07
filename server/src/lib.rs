@@ -21,9 +21,12 @@ use axum::{
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 use tower_http::{
-    compression::CompressionLayer, limit::RequestBodyLimitLayer, timeout::TimeoutLayer,
-    trace::TraceLayer,
+    compression::CompressionLayer,
+    limit::RequestBodyLimitLayer,
+    timeout::TimeoutLayer,
+    trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer},
 };
+use tracing::Level;
 
 use crate::{
     auth::{jwt::JwtKeys, password::PasswordHasherCfg, ratelimit::LoginRateLimiter},
@@ -51,7 +54,10 @@ pub struct AppState {
 
 /// Opens the database (running migrations), loads or creates the JWT secret
 /// and assembles the shared state.
-pub async fn build_state(config: &Config, providers: Vec<Arc<dyn IsbnProvider>>) -> Result<AppState> {
+pub async fn build_state(
+    config: &Config,
+    providers: Vec<Arc<dyn IsbnProvider>>,
+) -> Result<AppState> {
     let (db, db_path) = db::connect(&config.database_url).await?;
 
     let secret = match &config.jwt_secret {
@@ -104,5 +110,9 @@ pub fn app(state: AppState) -> Router {
         ))
         .layer(middleware::map_response(error::normalize_layer_errors))
         .layer(CompressionLayer::new())
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
 }

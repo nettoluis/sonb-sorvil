@@ -3,7 +3,9 @@
 
 use serde_json::Value;
 
-use super::{get_json, https, positive_int, text, year_of, BookMeta, BoxFuture, IsbnProvider, ProviderError};
+use super::{
+    get_json, https, positive_int, text, year_of, BookMeta, BoxFuture, IsbnProvider, ProviderError,
+};
 
 pub struct BrasilApi {
     client: reqwest::Client,
@@ -46,10 +48,20 @@ impl IsbnProvider for BrasilApi {
         "brasilapi"
     }
 
-    fn lookup<'a>(&'a self, isbn13: &'a str) -> BoxFuture<'a, Result<Option<BookMeta>, ProviderError>> {
+    fn lookup<'a>(
+        &'a self,
+        isbn13: &'a str,
+    ) -> BoxFuture<'a, Result<Option<BookMeta>, ProviderError>> {
         Box::pin(async move {
             let url = format!("{}/api/isbn/v1/{isbn13}", self.base_url);
-            Ok(get_json(&self.client, &url).await?.as_ref().and_then(parse))
+            // BrasilAPI answers 400 "ISBN inválido" for ISBNs it cannot
+            // resolve; we only send checksum-valid ISBN-13s, so it means
+            // "not found".
+            let not_found = [reqwest::StatusCode::BAD_REQUEST];
+            Ok(get_json(&self.client, &url, &not_found)
+                .await?
+                .as_ref()
+                .and_then(parse))
         })
     }
 }
@@ -82,15 +94,24 @@ mod tests {
         assert_eq!(m.title, "Akira");
         assert_eq!(m.subtitle, None);
         assert_eq!(m.authors, vec!["KATSUHIRO OTOMO", "DRIK SADA"]);
-        assert_eq!(m.publisher.as_deref(), Some("Japorama Editora e Comunicação"));
+        assert_eq!(
+            m.publisher.as_deref(),
+            Some("Japorama Editora e Comunicação")
+        );
         assert_eq!(m.description.as_deref(), Some("Um clássico."));
         assert_eq!(m.published_year, Some(2017));
         assert_eq!(m.page_count, Some(364));
-        assert_eq!(m.cover_url.as_deref(), Some("https://covers.example/akira.jpg"));
+        assert_eq!(
+            m.cover_url.as_deref(),
+            Some("https://covers.example/akira.jpg")
+        );
     }
 
     #[test]
     fn missing_title_is_not_found() {
-        assert_eq!(parse(&json!({"message": "ISBN não encontrado", "type": "ISBN_NOT_FOUND"})), None);
+        assert_eq!(
+            parse(&json!({"message": "ISBN não encontrado", "type": "ISBN_NOT_FOUND"})),
+            None
+        );
     }
 }

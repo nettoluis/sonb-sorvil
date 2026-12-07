@@ -60,7 +60,11 @@ pub async fn get_book(conn: &mut SqliteConnection, id: &str) -> Result<Option<Bo
         .await
 }
 
-pub async fn insert_book(conn: &mut SqliteConnection, b: &Book, seq: i64) -> Result<(), sqlx::Error> {
+pub async fn insert_book(
+    conn: &mut SqliteConnection,
+    b: &Book,
+    seq: i64,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO books (id, isbn13, isbn10, title, subtitle, authors, publisher, published_year,
                             page_count, language, cover_url, description, created_by, modified_at,
@@ -89,7 +93,11 @@ pub async fn insert_book(conn: &mut SqliteConnection, b: &Book, seq: i64) -> Res
 }
 
 /// Updates every field except `created_by`, which keeps its stored value.
-pub async fn update_book(conn: &mut SqliteConnection, b: &Book, seq: i64) -> Result<(), sqlx::Error> {
+pub async fn update_book(
+    conn: &mut SqliteConnection,
+    b: &Book,
+    seq: i64,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE books SET isbn13 = ?, isbn10 = ?, title = ?, subtitle = ?, authors = ?, publisher = ?,
                           published_year = ?, page_count = ?, language = ?, cover_url = ?,
@@ -218,13 +226,19 @@ async fn push_session(
 ) -> Result<(), sqlx::Error> {
     let owner = owner_of(conn, "reading_sessions", &row.id).await?;
     if let Some(rej) = validate::owner(owner.as_deref(), user_id) {
-        conflicts.push(conflict::<ReadingSession>("reading_sessions", row.id, rej, None));
+        conflicts.push(conflict::<ReadingSession>(
+            "reading_sessions",
+            row.id,
+            rej,
+            None,
+        ));
         return Ok(());
     }
-    let stored: Option<ReadingSession> = sqlx::query_as("SELECT * FROM reading_sessions WHERE id = ?")
-        .bind(&row.id)
-        .fetch_optional(&mut *conn)
-        .await?;
+    let stored: Option<ReadingSession> =
+        sqlx::query_as("SELECT * FROM reading_sessions WHERE id = ?")
+            .bind(&row.id)
+            .fetch_optional(&mut *conn)
+            .await?;
     if !incoming_wins(row.modified_at, stored.as_ref().map(|s| s.modified_at)) {
         return Ok(());
     }
