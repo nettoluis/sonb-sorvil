@@ -14,7 +14,7 @@ use reader_core::{open, style, Align, Block, Book, Format, ReaderError, SECTION_
 use support::epub::PNG_1X1;
 use support::kf8::{combo, fwd_varint, indx_records, Cncx, Kf8Builder, NcxItem, RawEntry};
 use support::mobi::MobiBuilder;
-use support::{book_text, sections, spans, write_temp, Rng};
+use support::{book_text, sample_books_dir, sections, spans, write_temp, Rng};
 
 const JPEG: &[u8] = &[
     0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1,
@@ -544,12 +544,12 @@ fn kf8_fixtures() -> Vec<(String, Vec<u8>)> {
         ("combo.mobi".to_string(), combo(&mobi6, &kf8)),
     ];
     // Real samples, when available (small ones only, to keep the test fast).
-    if let Ok(dir) = std::env::var("SORVIL_SAMPLE_BOOKS") {
+    if let Some(dir) = sample_books_dir() {
         for rel in [
             "calibre/pg55752.calibre.azw3",
             "calibre/pg55752.calibre-both.mobi",
         ] {
-            if let Ok(bytes) = std::fs::read(Path::new(&dir).join(rel)) {
+            if let Ok(bytes) = std::fs::read(dir.join(rel)) {
                 out.push((rel.replace('/', "_"), bytes));
             }
         }
@@ -756,9 +756,9 @@ fn walk_book(name: &str, book: &Book) -> (u32, usize, u64, usize, f64) {
 #[test]
 #[ignore = "needs SORVIL_SAMPLE_BOOKS"]
 fn real_kf8_smoke() {
-    let dir = std::env::var("SORVIL_SAMPLE_BOOKS").expect("set SORVIL_SAMPLE_BOOKS");
+    let dir = sample_books_dir().expect("set SORVIL_SAMPLE_BOOKS");
     let mut files = Vec::new();
-    collect(Path::new(&dir), &mut files);
+    collect(&dir, &mut files);
     let mut totals: Vec<(String, Format, u64)> = Vec::new();
     let mut checked = 0;
     for path in &files {
@@ -806,7 +806,11 @@ fn real_kf8_smoke() {
         totals.push((name, Format::Kf8, chars));
         checked += 1;
     }
-    assert!(checked > 0, "no KF8/AZW3/combo samples in {dir}");
+    assert!(
+        checked > 0,
+        "no KF8/AZW3/combo samples in {}",
+        dir.display()
+    );
 
     // Cross-format sanity: the same book in EPUB / MOBI6 / KF8 has a similar
     // amount of text (reassembly neither drops nor duplicates content).
