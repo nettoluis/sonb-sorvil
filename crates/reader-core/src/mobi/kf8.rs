@@ -67,6 +67,9 @@ fn marker_id(pos: u64) -> String {
     format!("kf8pos{pos}")
 }
 
+/// Virtual position → (file, marker id).
+type Targets = HashMap<u64, (usize, String)>;
+
 pub(crate) struct Kf8Source {
     file: Arc<MobiFile>,
     /// Rebuilt XHTML files (with target markers), one chapter each.
@@ -75,8 +78,7 @@ pub(crate) struct Kf8Source {
     flows: Vec<Vec<u8>>,
     /// Insert position of every FRAG entry (`fid` → virtual position).
     frag_insert: Vec<usize>,
-    /// Virtual position → (file, marker id).
-    targets: HashMap<u64, (usize, String)>,
+    targets: Targets,
     /// Parsed CSS flows.
     css: Mutex<HashMap<usize, Option<Arc<Stylesheet>>>>,
 }
@@ -228,12 +230,11 @@ fn locate(files: &[AssembledFile], order: &[usize], pos: u64) -> Option<(usize, 
 
 /// Inserts a marker at every target position; returns the marked files and the
 /// position → (file, marker id) map.
-#[allow(clippy::type_complexity)]
 fn mark_targets(
     files: Vec<AssembledFile>,
     positions: &[u64],
     utf8: bool,
-) -> (Vec<Vec<u8>>, HashMap<u64, (usize, String)>) {
+) -> (Vec<Vec<u8>>, Targets) {
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by_key(|&i| files.get(i).map_or(0, |f| f.start));
     let mut per_file: Vec<Vec<(usize, u64)>> = vec![Vec::new(); files.len()];
@@ -298,7 +299,7 @@ fn ncx_entries(
         let title = e
             .value(3, 0)
             .and_then(|o| index.cncx_bytes(o))
-            .map(|b| decode(b))
+            .map(decode)
             .unwrap_or_default();
         let pos = match (e.value(6, 0), e.value(6, 1)) {
             (Some(fid), Some(off)) => usize::try_from(fid)

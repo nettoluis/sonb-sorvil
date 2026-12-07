@@ -196,6 +196,15 @@ pub struct NcxItem {
     pub target: String,
 }
 
+/// Text flow 0, SKEL entries, FRAG entries, FRAG CNCX, target → (fid, off).
+type Layout = (
+    Vec<u8>,
+    Vec<RawEntry>,
+    Vec<RawEntry>,
+    Cncx,
+    HashMap<String, (u64, u64)>,
+);
+
 pub struct Kf8Builder {
     pub files: Vec<String>,
     /// Extra flows (flow 1, 2, …): CSS, SVG.
@@ -241,15 +250,7 @@ impl Kf8Builder {
     }
 
     /// Virtual position of every target and the resulting text pieces.
-    fn layout(
-        &self,
-    ) -> (
-        Vec<u8>,
-        Vec<RawEntry>,
-        Vec<RawEntry>,
-        Cncx,
-        HashMap<String, (u64, u64)>,
-    ) {
+    fn layout(&self) -> Layout {
         let mut parsed: Vec<ParsedFile> = self.files.iter().map(|t| parse_template(t)).collect();
         // Virtual positions: concatenation of the full documents.
         let mut starts = Vec::new();

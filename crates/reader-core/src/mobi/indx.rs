@@ -89,12 +89,14 @@ impl Tagx {
             .get(12..len.min(data.len()).max(12))
             .unwrap_or_default();
         let entries = body
-            .chunks_exact(4)
-            .map(|c| TagxEntry {
-                tag: c.first().copied().unwrap_or(0),
-                values_per_entry: c.get(1).copied().unwrap_or(0),
-                mask: c.get(2).copied().unwrap_or(0),
-                end_flag: c.get(3).copied().unwrap_or(0),
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[tag, values_per_entry, mask, end_flag]| TagxEntry {
+                tag,
+                values_per_entry,
+                mask,
+                end_flag,
             })
             .collect();
         Ok(Tagx {

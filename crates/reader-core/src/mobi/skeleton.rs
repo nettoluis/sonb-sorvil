@@ -90,10 +90,7 @@ pub fn fragments(index: &Index, decode: &dyn Fn(&[u8]) -> String) -> Vec<Fragmen
             };
             Fragment {
                 insert_pos,
-                selector: e
-                    .value(2, 0)
-                    .and_then(|o| index.cncx_bytes(o))
-                    .map(|b| decode(b)),
+                selector: e.value(2, 0).and_then(|o| index.cncx_bytes(o)).map(decode),
                 file_number: e.value(3, 0).unwrap_or(0),
                 sequence: e.value(4, 0).unwrap_or(0),
                 start: to_usize(e.value(6, 0).unwrap_or(0)),
