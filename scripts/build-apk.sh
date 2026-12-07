@@ -19,6 +19,7 @@ mkdir -p "$root/dist"
 out="$root/app/build/app/outputs/flutter-apk"
 shopt -s nullglob
 for apk in "$out"/app-*-release.apk "$out"/app-release.apk; do
+  [ -f "$apk" ] || continue
   name="$(basename "$apk" .apk)"            # app-arm64-v8a-release | app-release
   abi="${name#app-}"; abi="${abi%-release}"  # arm64-v8a | release
   [ "$abi" = "release" ] && abi="universal"
