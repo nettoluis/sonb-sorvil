@@ -104,16 +104,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           _tracker?.pageTurned(d);
         },
       )..addListener(_onChanged);
-      await _shelf.markOpenedInReader(
-        userId: user.id,
-        bookId: widget.bookId,
-        today: localDateString(_clock.now()),
-      );
-      if (!mounted) {
-        c.dispose();
-        return;
-      }
       setState(() => _c = c);
+      // "Quero ler" -> "Lendo" in the background; display never waits on it.
+      unawaited(
+        _shelf
+            .markOpenedInReader(userId: user.id, bookId: widget.bookId, today: localDateString(_clock.now()))
+            .catchError((Object e) => debugPrint('reader: mark opened: $e')),
+      );
     } on EbookException catch (e) {
       _fail(e.code);
     } catch (e) {
@@ -275,6 +272,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   currentSection: c.sectionIndex,
                   onSelected: (item) {
                     Navigator.of(context).pop();
+                    setState(() => _chrome = false);
                     unawaited(c.goToToc(item));
                   },
                 ),
