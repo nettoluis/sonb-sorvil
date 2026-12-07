@@ -30,6 +30,7 @@ Com Docker:
 
 ```bash
 docker compose up -d --build          # porta 8080, dados no volume "sorvil-data"
+SORVIL_PORT=8081 docker compose up -d # se a 8080 já estiver em uso por outro programa
 # opcional: exigir código de convite no cadastro
 REGISTRATION_CODE=minha-senha-de-convite docker compose up -d --build
 ```
