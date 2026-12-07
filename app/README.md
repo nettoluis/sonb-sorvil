@@ -1,17 +1,28 @@
-# sorvil
+# Sorvil app (Flutter + flutter_rust_bridge)
 
-A new Flutter project.
+Offline-first: the UI reads/writes only the local drift database; `SyncEngine`
+exchanges changes with the server through `POST /v1/sync` (contract: `../docs/api.md`).
 
-## Getting Started
+```bash
+source ../scripts/env.sh
+flutter pub get
+dart run build_runner build -d            # drift (lib/core/db/database.g.dart)
+flutter_rust_bridge_codegen generate      # Rust API in rust/src/api/ -> lib/src/rust/
+flutter analyze && flutter test
+flutter build apk --debug --target-platform android-arm64
+```
 
-This project is a starting point for a Flutter application.
+## Layout
 
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+| Path | What |
+|---|---|
+| `lib/core/db/` | drift tables (contract mirror + `dirty`/`sync_error`), `sync_state` |
+| `lib/core/hlc.dart` | HLC-lite `modified_at` clock |
+| `lib/core/ids.dart`, `isbn.dart` | uuid v5/v7 ids, ISBN normalization |
+| `lib/core/api/` | dio client, single-flight refresh interceptor, typed APIs |
+| `lib/core/sync/` | `SyncEngine` (push/pull/conflicts), row codecs |
+| `lib/data/` | repositories; **all local writes go through `LocalWriter.run`** |
+| `lib/domain/` | streak/heatmap and "Registrar leitura" rules (pure Dart) |
+| `lib/app/` | Riverpod providers, auth controller, sync scheduler, router, theme |
+| `lib/features/` | screens |
+| `rust/` | FRB bridge crate (own `[workspace]`, path dep on `../../crates/reader-core`) |
