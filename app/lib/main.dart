@@ -1,12 +1,31 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:sorvil/src/rust/api/bridge.dart';
-import 'package:sorvil/src/rust/frb_generated.dart';
+
+import 'app/app.dart';
+import 'app/providers.dart';
+import 'core/auth/secure_token_store.dart';
+import 'core/db/connection.dart';
+import 'src/rust/frb_generated.dart';
 
 Future<void> main() async {
-  await RustLib.init();
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await RustLib.init();
+  } catch (e) {
+    // The tracker works without the native bridge (only the e-book reader needs it).
+    debugPrint('RustLib.init failed: $e');
+  }
+  final store = SecureTokenStore();
+  final session = await store.read();
+  final lastServerUrl = await store.readServerUrl();
   runApp(
-    MaterialApp(
-      home: Scaffold(body: Center(child: Text(bridgeVersion()))),
+    ProviderScope(
+      overrides: [
+        databaseProvider.overrideWithValue(openAppDatabase()),
+        tokenStoreProvider.overrideWithValue(store),
+        bootstrapProvider.overrideWithValue(Bootstrap(session: session, lastServerUrl: lastServerUrl)),
+      ],
+      child: const SorvilApp(),
     ),
   );
 }

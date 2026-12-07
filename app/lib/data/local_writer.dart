@@ -7,18 +7,17 @@ import '../core/hlc.dart';
 /// [LocalTx] gets a fresh HLC `modified_at`, `dirty = true` and its `sync_error`
 /// cleared; after the transaction commits the sync scheduler is poked (debounced).
 class LocalWriter {
-  LocalWriter(this.db, this.hlc, {void Function()? onWrite}) : _onWrite = onWrite;
+  LocalWriter(this.db, this.hlc, {this.onWrite});
 
   final AppDatabase db;
   final Hlc hlc;
-  void Function()? _onWrite;
 
-  /// Wired after construction by the sync scheduler.
-  set onWrite(void Function()? f) => _onWrite = f;
+  /// Called after each commit (the sync scheduler's debounce).
+  void Function()? onWrite;
 
   Future<T> run<T>(Future<T> Function(LocalTx tx) body) async {
     final result = await db.transaction(() => body(LocalTx(db, hlc)));
-    _onWrite?.call();
+    onWrite?.call();
     return result;
   }
 }
