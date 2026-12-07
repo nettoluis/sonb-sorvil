@@ -170,7 +170,7 @@ void main() {
     await tester.tap(find.text('Dom Casmurro'));
     await tester.pumpAndSettle();
     expect(find.text('Página 40 de 200'), findsOneWidget);
-    expect(find.text('Abrir e-book'), findsOneWidget);
+    expect(find.text('Importar e-book'), findsOneWidget, reason: 'no e-book file for this book yet');
     await tester.scrollUntilVisible(find.text('30 páginas · pág. 10–40'), 200);
     expect(find.text('30 páginas · pág. 10–40'), findsOneWidget);
     expect(find.text('10 páginas'), findsOneWidget);

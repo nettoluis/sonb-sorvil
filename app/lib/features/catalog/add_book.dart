@@ -8,8 +8,9 @@ import '../../app/router.dart';
 import '../../core/isbn.dart';
 import '../../data/isbn_lookup.dart';
 import '../../ui/widgets.dart';
+import '../import/import_ebook.dart';
 
-/// FAB sheet: scan, type an ISBN or fill the form by hand.
+/// FAB sheet: scan, type an ISBN, import an e-book file or fill the form by hand.
 Future<void> showAddBookSheet(BuildContext context, WidgetRef ref) async {
   final choice = await showModalBottomSheet<String>(
     context: context,
@@ -37,6 +38,13 @@ Future<void> showAddBookSheet(BuildContext context, WidgetRef ref) async {
             onTap: () => Navigator.pop(sheet, 'type'),
           ),
           ListTile(
+            key: const Key('add-import-ebook'),
+            leading: const Icon(Icons.upload_file),
+            title: const Text('Importar arquivo EPUB/MOBI'),
+            subtitle: const Text('O livro entra no catálogo e abre no leitor'),
+            onTap: () => Navigator.pop(sheet, 'import'),
+          ),
+          ListTile(
             leading: const Icon(Icons.edit_note),
             title: const Text('Cadastrar manualmente'),
             subtitle: const Text('Para livros sem ISBN'),
@@ -54,6 +62,8 @@ Future<void> showAddBookSheet(BuildContext context, WidgetRef ref) async {
     case 'type':
       final typed = await _askIsbn(context);
       if (typed != null && context.mounted) await addByIsbn(context, ref, typed);
+    case 'import':
+      await importEbookFlow(context, ref);
     case 'manual':
       await context.push(Routes.newBook);
   }

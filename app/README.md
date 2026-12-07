@@ -25,4 +25,13 @@ flutter build apk --debug --target-platform android-arm64
 | `lib/domain/` | streak/heatmap and "Registrar leitura" rules (pure Dart) |
 | `lib/app/` | Riverpod providers, auth controller, sync scheduler, router, theme |
 | `lib/features/` | screens |
-| `rust/` | FRB bridge crate (own `[workspace]`, path dep on `../../crates/reader-core`) |
+| `lib/features/reader/` | e-book reader: `EbookEngine` (bridge behind an interface; fake in tests), `paginator.dart` (TextPainter pages of line slices), `reader_controller.dart` (lazy sections, cache, navigation, locator), auto sessions, settings |
+| `lib/features/import/` | e-book import: file picker, `<documents>/ebooks/<sha256>.<ext>`, catalog match by ISBN |
+| `rust/` | FRB bridge crate (own `[workspace]`, path dep on `../../crates/reader-core`); `src/api/reader.rs` = reader API (flat DTOs, opaque `BookHandle`) |
+
+Bridge check against the real sample books (EPUB, MOBI6; KF8 until supported may report
+`unsupported_format`):
+
+```bash
+cd rust && SORVIL_SAMPLES=/path/to/.samples cargo test -- --ignored --nocapture
+```

@@ -14,9 +14,11 @@ class ShelfEntry {
   String get title => book?.title ?? 'Livro sincronizando…';
   int? get pageCount => book?.pageCount;
 
+  /// Pages read over the page count; without a page count, the e-book reader's
+  /// progress (if the book was read in the app).
   double? get progress {
     final total = book?.pageCount;
-    if (total == null || total <= 0) return null;
+    if (total == null || total <= 0) return entry.readerProgress?.clamp(0.0, 1.0);
     return (entry.currentPage / total).clamp(0.0, 1.0);
   }
 }
@@ -109,6 +111,136 @@ class ShelfRepository {
 
   Future<void> removeFromShelf({required String userId, required String bookId}) =>
       _update(userId, bookId, (c) => c.copyWith(deleted: const Value(true)));
+
+  // ------------------------------------------------------------- e-book reader
+
+  /// Debounced reader position (synced as `reader_locator` / `reader_progress`).
+  Future<void> saveReaderPosition({
+    required String userId,
+    required String bookId,
+    required String locator,
+    required double progress,
+  }) => writer.run((tx) async {
+    final current = await getEntry(userId, bookId);
+    if (current == null || current.deleted) return;
+    if (current.readerLocator == locator && current.readerProgress == progress) return;
+    await tx.putUserBook(
+      current.toCompanion(true).copyWith(readerLocator: Value(locator), readerProgress: Value(progress)),
+    );
+  });
+
+  /// Opening a book in the reader starts it: no entry or "want to read" becomes
+  /// "reading" with `started_on` (kept if already set).
+  Future<void> markOpenedInReader({required String userId, required String bookId, required String today}) =>
+      writer.run((tx) async {
+        final current = await getEntry(userId, bookId);
+        final alive = current != null && !current.deleted;
+        if (alive && current.status != ReadingStatus.wantToRead.wire) return;
+        final base = current != null
+            ? current.toCompanion(true)
+            : UserBooksCompanion.insert(
+                id: userBookId(userId, bookId),
+                bookId: bookId,
+                status: ReadingStatus.reading.wire,
+                modifiedAt: 0,
+              );
+        await tx.putUserBook(
+          base.copyWith(
+            status: Value(ReadingStatus.reading.wire),
+            deleted: const Value(false),
+            startedOn: (alive && current.startedOn != null) ? base.startedOn : Value(today),
+            finishedOn: alive ? base.finishedOn : const Value(null),
+          ),
+        );
+      });
+
+  /// Reader exit / pause, in one transaction: the automatic session (only when
+  /// [pages] > 0, `source = reader`), the position and, when the catalog knows
+  /// the page count, `current_page`. Writes nothing when nothing changed.
+  Future<void> recordReaderCheckpoint({
+    required String userId,
+    required String bookId,
+    required String locator,
+    required double progress,
+    required int pages,
+    int? startPage,
+    int? endPage,
+    int? currentPage,
+    int? durationSec,
+    required String date,
+    required int createdAt,
+  }) => writer.run((tx) async {
+    if (pages > 0) {
+      await tx.putSession(
+        ReadingSessionsCompanion.insert(
+          id: newId(),
+          bookId: bookId,
+          date: date,
+          pages: pages,
+          startPage: Value(startPage),
+          endPage: Value(endPage),
+          durationSec: Value(durationSec),
+          source: 'reader',
+          createdAt: createdAt,
+          modifiedAt: 0,
+        ),
+      );
+    }
+    final current = await getEntry(userId, bookId);
+    if (current == null || current.deleted) return;
+    final moved = current.readerLocator != locator || current.readerProgress != progress;
+    final page = (currentPage != null && moved) ? currentPage : current.currentPage;
+    if (!moved && page == current.currentPage) return;
+    await tx.putUserBook(
+      current.toCompanion(true).copyWith(
+        readerLocator: Value(locator),
+        readerProgress: Value(progress),
+        currentPage: Value(page),
+      ),
+    );
+  });
+
+  /// Links an imported e-book file to the user's entry, creating it as "reading"
+  /// when missing. A file different from the recorded one resets the position.
+  Future<void> linkEbook({
+    required String userId,
+    required String bookId,
+    required String hash,
+    required String today,
+  }) => writer.run((tx) async {
+    final current = await getEntry(userId, bookId);
+    final alive = current != null && !current.deleted;
+    if (alive && current.ebookHash == hash) return;
+    var c = alive
+        ? current.toCompanion(true)
+        : (current?.toCompanion(true) ??
+                  UserBooksCompanion.insert(
+                    id: userBookId(userId, bookId),
+                    bookId: bookId,
+                    status: ReadingStatus.reading.wire,
+                    modifiedAt: 0,
+                  ))
+              .copyWith(
+                status: Value(ReadingStatus.reading.wire),
+                deleted: const Value(false),
+                startedOn: Value(today),
+                finishedOn: const Value(null),
+              );
+    c = c.copyWith(ebookHash: Value(hash));
+    if (current?.ebookHash != hash) {
+      c = c.copyWith(readerLocator: const Value(null), readerProgress: const Value(null));
+    }
+    await tx.putUserBook(c);
+  });
+
+  /// The book whose (live) entry already points at the file [hash].
+  Future<String?> bookIdForEbookHash(String hash) async {
+    final row = await (db.select(db.userBooks)
+          ..where((t) => t.ebookHash.equals(hash) & t.deleted.equals(false))
+          ..limit(1))
+        .getSingleOrNull();
+    return row?.bookId;
+  }
 
   Future<void> _update(
     String userId,
