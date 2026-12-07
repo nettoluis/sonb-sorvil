@@ -367,6 +367,56 @@ void main() {
     expect(await dirtyCount(d), 0);
   });
 
+  test('isbn_exists_on_others_book_keeps_server_row', () async {
+    setUpDevice();
+    const isbn = '9780306406157';
+    final canonical = bookIdForIsbn(isbn);
+    server.seed('books', bookJson(canonical, 'Canônico', isbn13: isbn, createdBy: userB));
+    server.seed('books', bookJson('theirs', 'Manual da Bia', createdBy: userB));
+    await d.engine.sync();
+    await d.shelf.setStatus(userId: userA, bookId: 'theirs', status: ReadingStatus.reading, today: '2026-12-06');
+    await d.engine.sync();
+
+    // A edits B's manual book and gives it an ISBN that the canonical book already has.
+    await d.books.updateBook('theirs', const BookDraft(title: 'Manual da Bia', isbn13: isbn, pageCount: 200));
+    await d.engine.sync();
+
+    // The book stays live on the server and is never pulled again (seq <= cursor):
+    // the local copy must be the server's, not deleted.
+    final theirs = (await d.book('theirs'))!;
+    expect(theirs.deleted, isFalse);
+    expect(theirs.isbn13, isNull, reason: 'server_row is the remote truth');
+    expect(theirs.dirty, isFalse);
+    expect(theirs.syncError, isNull);
+    expect(server.row('books', 'theirs')!['deleted'], isFalse);
+    expect(server.row('books', 'theirs')!['isbn13'], isNull);
+    // A's own rows still move to the canonical book.
+    expect(server.row('user_books', userBookId(userA, canonical))!['status'], 'reading');
+    expect(await errorCount(d), 0);
+    expect(await dirtyCount(d), 0);
+
+    // Without server_row (B's book never reached the server): keep the row, flag it.
+    const isbn2 = '9780804429573';
+    server.seed('books', bookJson(bookIdForIsbn(isbn2), 'Outro canônico', isbn13: isbn2, createdBy: userB));
+    await d.engine.sync();
+    await d.writer.run(
+      (tx) => tx.putBook(
+        BooksCompanion.insert(
+          id: 'never-synced',
+          title: 'Da Bia, só aqui',
+          createdBy: userB,
+          modifiedAt: 0,
+          isbn13: const Value(isbn2),
+        ),
+      ),
+    );
+    await d.engine.sync();
+    final kept = (await d.book('never-synced'))!;
+    expect(kept.deleted, isFalse);
+    expect(kept.syncError, 'isbn_exists');
+    expect(kept.dirty, isFalse);
+  });
+
   test('another user\'s row is forbidden without server_row and flagged locally', () async {
     setUpDevice();
     server.seed('books', bookJson('b1', 'Livro'));

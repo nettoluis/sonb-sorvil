@@ -171,23 +171,21 @@ class SyncEngine {
     final serverRow = c.serverRow;
     if (serverRow != null) await hlc.observe(jsonInt(serverRow['modified_at']));
 
-    if (c.reason == 'isbn_exists' && c.table == SyncTableName.books && c.canonicalId != null) {
-      final canonical = c.canonicalId!;
-      if (serverRow != null && serverRow['id'] == canonical) {
-        await _applyRemote(tables.books, serverRow);
-      }
-      if (canonical != c.id) {
-        await _repointDuplicateBook(c.id, canonical);
-        _createdLocalChanges = true;
-      }
-      return;
-    }
-
     final local = await adapter.meta(c.id);
     final pushedMod = batch.pushedModifiedAt(c.table, c.id);
     // If the user edited the row while the request was in flight, keep that newer
     // edit dirty: it is pushed (and judged) on the next round.
     final unchanged = local != null && local.modifiedAt == pushedMod;
+
+    // `server_row` here is the duplicate's own stored row (never the canonical
+    // book, which arrives through the pull).
+    if (c.reason == 'isbn_exists' && c.table == SyncTableName.books && c.canonicalId != null) {
+      if (c.canonicalId != c.id) {
+        await _repointDuplicateBook(c.id, c.canonicalId!, serverRow: serverRow, unchanged: unchanged);
+        _createdLocalChanges = true;
+      }
+      return;
+    }
 
     if (serverRow != null) {
       if (local == null || unchanged) await adapter.upsertRemote(serverRow);
@@ -203,7 +201,12 @@ class SyncEngine {
   }
 
   /// `isbn_exists`: move everything from the duplicate book to the canonical one.
-  Future<void> _repointDuplicateBook(String dupId, String canonicalId) async {
+  Future<void> _repointDuplicateBook(
+    String dupId,
+    String canonicalId, {
+    required JsonMap? serverRow,
+    required bool unchanged,
+  }) async {
     final tx = LocalTx(db, hlc);
     final shelf = await (db.select(db.userBooks)
           ..where((t) => t.bookId.equals(dupId) & t.deleted.equals(false)))
@@ -236,9 +239,15 @@ class SyncEngine {
           isbn10: const Value(null),
         ),
       );
+    } else if (!unchanged) {
+      // Edited again while the request was in flight: judged on the next round.
+    } else if (serverRow != null) {
+      // Someone else's book: only they may delete it. It stays live on the server
+      // and is never pulled again (its seq is behind the cursor), so the server's
+      // version replaces our rejected edit.
+      await tables.books.upsertRemote(serverRow);
     } else {
-      // Someone else's book: only they may delete it; drop our rejected edit.
-      await (db.delete(db.books)..where((t) => t.id.equals(dupId))).go();
+      await tables.books.setSyncError(dupId, 'isbn_exists', clearDirty: true);
     }
   }
 
