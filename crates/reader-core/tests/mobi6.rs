@@ -275,23 +275,20 @@ fn mobi_images_and_cover() {
 }
 
 #[test]
-fn kf8_is_unsupported_and_combo_falls_back_to_mobi6() {
+fn version8_without_kf8_indices_and_bogus_combo_boundary() {
+    // Version 8 but a short MOBI header without KF8 index fields: read as MOBI6
+    // (like calibre does for old files with bogus versions).
     let mut b = MobiBuilder::new("<p>kf8</p>");
     b.version = 8;
-    assert_eq!(open_mobi(&b).unwrap_err(), ReaderError::UnsupportedFormat);
+    let book = open_mobi(&b).unwrap();
+    assert_eq!(book.format(), Format::Mobi6);
+    assert_eq!(book_text(&book), "kf8");
 
+    // EXTH 121 pointing at a text record: the MOBI6 part is used.
     let b = MobiBuilder::new("<p>combo text</p>").exth_u32(121, 5);
     let book = open_mobi(&b).unwrap();
     assert_eq!(book.format(), Format::Mobi6);
     assert_eq!(book_text(&book), "combo text");
-
-    // A truncated KF8 (record table pointing past EOF) is still identified as KF8.
-    let mut b = MobiBuilder::new("<p>kf8</p>");
-    b.version = 8;
-    b.images = vec![vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]; 4];
-    let bytes = b.build();
-    let cut = write_temp("cut-kf8.mobi", &bytes[..bytes.len() - 30]);
-    assert_eq!(open(&cut).unwrap_err(), ReaderError::UnsupportedFormat);
 }
 
 #[test]

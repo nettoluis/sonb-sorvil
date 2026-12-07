@@ -236,7 +236,12 @@ pub fn reassemble(
     for skel in skels {
         let s_start = skel.start.min(text.len());
         let s_end = skel.start.saturating_add(skel.length).min(text.len());
-        used = used.saturating_add(s_end.saturating_sub(s_start));
+        // Declared sizes: every text byte belongs to one skeleton or fragment,
+        // so a valid index never claims more than the text holds.
+        used = used.saturating_add(skel.length);
+        if used > budget {
+            return Err(malformed("KF8 skeletons exceed the text size"));
+        }
         let mut pieces = Pieces::new((s_start, s_end));
         let mut base = skel.start.saturating_add(skel.length);
         for _ in 0..skel.frag_count {
@@ -247,7 +252,7 @@ pub fn reassemble(
             let f_start = base.min(text.len());
             let f_end = base.saturating_add(frag.length).min(text.len());
             base = base.saturating_add(frag.length);
-            used = used.saturating_add(f_end.saturating_sub(f_start));
+            used = used.saturating_add(frag.length);
             if used > budget {
                 return Err(malformed("KF8 fragments exceed the text size"));
             }

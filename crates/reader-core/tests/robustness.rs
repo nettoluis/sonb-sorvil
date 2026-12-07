@@ -552,19 +552,11 @@ fn real_books_smoke() {
         let t0 = Instant::now();
         let result = open(&path);
         let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        if kind == "kf8" {
-            assert!(
-                matches!(result, Err(ReaderError::UnsupportedFormat)),
-                "{name}: KF8 must be UnsupportedFormat for now"
-            );
-            println!("SKIP {name}: KF8 (UnsupportedFormat)");
-            continue;
-        }
         let book = result.unwrap_or_else(|e| panic!("{name}: open failed: {e}"));
         let m = book.metadata();
         assert!(!m.title.trim().is_empty(), "{name}: empty title");
         assert!(book.section_count() > 0, "{name}: no sections");
-        if name.contains("calibre-old") {
+        if name.contains("calibre") {
             assert!(
                 m.identifiers.iter().any(|i| i == "9780306406157"),
                 "{name}: ISBN missing from {:?}",
@@ -636,5 +628,5 @@ fn real_books_smoke() {
         );
         checked += 1;
     }
-    assert!(checked > 0, "no EPUB/MOBI6 books found in {dir}");
+    assert!(checked > 0, "no EPUB/MOBI/KF8 books found in {dir}");
 }

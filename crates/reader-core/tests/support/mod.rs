@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod epub;
+pub mod kf8;
 pub mod mobi;
 
 use std::path::PathBuf;
