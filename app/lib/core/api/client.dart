@@ -55,14 +55,51 @@ class ApiClient {
         ..attach(dio),
     );
     auth = DioAuthApi(dio);
+    account = DioAccountApi(dio);
     sync = DioSyncApi(dio);
     catalog = DioCatalogApi(dio);
   }
 
   late final Dio dio;
   late final AuthApi auth;
+  late final AccountApi account;
   late final SyncApi sync;
   late final CatalogApi catalog;
+}
+
+/// What another address says about the current account ("Mudar endereço do
+/// servidor"): see [probeServer].
+class ServerProbe {
+  const ServerProbe(this.baseUrl, this.user, this.session);
+
+  /// The normalized address.
+  final String baseUrl;
+
+  /// Who the current tokens belong to there; null if that server rejected them.
+  final ApiUser? user;
+
+  /// The tokens as they are now (rotated if a refresh happened there: the old
+  /// refresh token is then revoked and must not be used again).
+  final StoredSession session;
+}
+
+/// Checks [rawUrl] with `/health`, then `/v1/me` with the tokens of [session]
+/// (refreshing them there if needed). Works on a scratch copy of the session:
+/// nothing done there (rotation, rejection) touches the real one. Throws
+/// [ApiException] for an invalid or unreachable address.
+Future<ServerProbe> probeServer(String rawUrl, StoredSession session, {HttpClientAdapter? adapter}) async {
+  final base = normalizeServerUrl(rawUrl);
+  if (base == null) throw const ApiException(ApiErrorKind.badUrl);
+  await checkHealth(base, adapter: adapter);
+  final scratch = SessionHolder(MemoryTokenStore(), session.withServer(base));
+  final client = ApiClient(baseUrl: base, session: scratch, adapter: adapter);
+  try {
+    final user = await client.account.me();
+    return ServerProbe(base, user, scratch.current!);
+  } on ApiException catch (e) {
+    if (e.kind == ApiErrorKind.unauthorized) return ServerProbe(base, null, scratch.current ?? session);
+    rethrow;
+  }
 }
 
 /// Unauthenticated auth API for the login screen (any server URL).

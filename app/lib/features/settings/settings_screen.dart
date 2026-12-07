@@ -10,6 +10,7 @@ import '../../app/sync_controller.dart';
 import '../../core/dates.dart';
 import '../../src/rust/api/bridge.dart';
 import '../../ui/widgets.dart';
+import 'server_address_dialog.dart';
 
 /// Native bridge version (overridden in widget tests, where Rust isn't loaded).
 final bridgeVersionProvider = Provider<String>((ref) {
@@ -108,9 +109,15 @@ class SettingsScreen extends ConsumerWidget {
             title: const Text('Servidor'),
             subtitle: Text(server),
             trailing: TextButton(
-              onPressed: () => _changeServer(context, ref, pending),
-              child: const Text('Trocar'),
+              onPressed: () => _changeAddress(context, ref, server, pending),
+              child: const Text('Mudar endereço'),
             ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.swap_horiz),
+            title: const Text('Entrar em outro servidor'),
+            subtitle: const Text('Sai da conta e apaga os dados deste aparelho'),
+            onTap: () => _changeServer(context, ref, pending),
           ),
           ListTile(
             leading: Icon(Icons.logout, color: t.colorScheme.error),
@@ -173,15 +180,56 @@ class SettingsScreen extends ConsumerWidget {
       : '\n\nAtenção: $pending ${pending == 1 ? 'alteração ainda não foi enviada' : 'alterações ainda não foram enviadas'} '
             'ao servidor e serão perdidas.';
 
-  Future<void> _changeServer(BuildContext context, WidgetRef ref, int pending) async {
+  /// Same server at a new address: keeps the session and the local data when the
+  /// same account answers there; only another account goes through logout + wipe.
+  Future<void> _changeAddress(BuildContext context, WidgetRef ref, String server, int pending) async {
+    final auth = ref.read(authControllerProvider.notifier);
+    final state = ref.read(authControllerProvider);
+    if (state is LoggedIn && state.sessionExpired) {
+      // Tokens are dead anyway: the re-login screen has an editable address.
+      context.go(Routes.login);
+      return;
+    }
+    final r = await showDialog<ServerAddressResult>(
+      context: context,
+      builder: (_) => ServerAddressDialog(current: server),
+    );
+    if (r == null || !context.mounted) return;
+    switch (r.result) {
+      case ServerChange.changed:
+        showSnack(context, 'Endereço atualizado. Seus dados foram mantidos.');
+      case ServerChange.otherAccount:
+        await _changeServer(context, ref, pending, nextServerUrl: r.baseUrl, otherAccount: true);
+      case ServerChange.notRecognized:
+        final ok = await _confirm(
+          context,
+          title: 'Sessão não reconhecida',
+          body: 'Esse servidor não reconheceu sua sessão. Entre de novo nele: com a mesma conta, os dados '
+              'deste aparelho são mantidos.',
+          action: 'Entrar nesse servidor',
+        );
+        if (!ok) return;
+        await auth.reloginAt(r.baseUrl);
+        if (context.mounted) context.go(Routes.login);
+    }
+  }
+
+  Future<void> _changeServer(
+    BuildContext context,
+    WidgetRef ref,
+    int pending, {
+    String? nextServerUrl,
+    bool otherAccount = false,
+  }) async {
     final ok = await _confirm(
       context,
-      title: 'Trocar de servidor?',
-      body: 'Para usar outro servidor é preciso sair e entrar de novo. Os dados deste aparelho serão apagados '
+      title: otherAccount ? 'Outra conta nesse servidor' : 'Trocar de servidor?',
+      body: '${otherAccount ? 'Esse servidor respondeu com outra conta. ' : ''}'
+          'Para usar outro servidor é preciso sair e entrar de novo. Os dados deste aparelho serão apagados '
           '(o que já foi sincronizado continua no servidor atual).${_pendingWarning(pending)}',
       action: 'Sair e trocar',
     );
-    if (ok) await ref.read(authControllerProvider.notifier).logout();
+    if (ok) await ref.read(authControllerProvider.notifier).logout(nextServerUrl: nextServerUrl);
   }
 
   Future<void> _logout(BuildContext context, WidgetRef ref, int pending) async {

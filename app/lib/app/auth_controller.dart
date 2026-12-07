@@ -37,6 +37,22 @@ class LoggedIn extends AuthState {
 /// Shown while [LoggedIn.sessionExpired] (banner, sync indicator, settings).
 const sessionExpiredMessage = 'Sessão expirada — entre de novo para sincronizar';
 
+/// Checks another server address for the current account (overridden in tests).
+final serverProbeProvider = Provider<Future<ServerProbe> Function(String rawUrl, StoredSession session)>(
+  (ref) => probeServer,
+);
+
+enum ServerChange {
+  /// Same account there: new address saved, session and local data kept.
+  changed,
+
+  /// Another account answers there: only logout + wipe can switch to it.
+  otherAccount,
+
+  /// That server rejected the session (unknown there, or expired).
+  notRecognized,
+}
+
 class AuthController extends Notifier<AuthState> {
   @override
   AuthState build() {
@@ -101,12 +117,56 @@ class AuthController extends Notifier<AuthState> {
     state = LoggedIn(resp.user, base);
   }
 
+  /// "Mudar endereço do servidor" (a LAN server's IP changes with DHCP): checks
+  /// the new address (`/health`, then `/v1/me` with the current tokens, refreshed
+  /// there if needed). Same account: saves the new URL and keeps the session and
+  /// the local data. Otherwise nothing changes and the caller decides. Throws
+  /// [ApiException] for an invalid or unreachable address.
+  Future<({ServerChange result, String baseUrl})> changeServerAddress(String rawUrl) async {
+    final holder = ref.read(sessionHolderProvider);
+    final current = holder.current;
+    if (state is! LoggedIn || current == null) throw StateError('not logged in');
+    final probe = await ref.read(serverProbeProvider)(rawUrl, current);
+    final user = probe.user;
+    if (user == null) return (result: ServerChange.notRecognized, baseUrl: probe.baseUrl);
+    if (user.id != current.user.id) return (result: ServerChange.otherAccount, baseUrl: probe.baseUrl);
+
+    final latest = holder.current;
+    if (latest == null || latest.user.id != user.id) throw const ApiException(ApiErrorKind.cancelled);
+    // A refresh there rotated the tokens (the old refresh token is now revoked).
+    final rotated = probe.session.refreshToken != current.refreshToken;
+    final tokens = rotated ? probe.session : latest;
+    await holder.save(
+      StoredSession(
+        user: user,
+        serverUrl: probe.baseUrl,
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+      ),
+    );
+    await ref.read(tokenStoreProvider).writeServerUrl(probe.baseUrl);
+    state = LoggedIn(user, probe.baseUrl);
+    return (result: ServerChange.changed, baseUrl: probe.baseUrl);
+  }
+
+  /// Use [baseUrl] from now on, but log in again there first (the session was
+  /// not recognized, or already expired). Local data stays; logging in as the
+  /// same account keeps it, another account wipes it (owner guard).
+  Future<void> reloginAt(String baseUrl) async {
+    final s = state;
+    final holder = ref.read(sessionHolderProvider);
+    final current = holder.current;
+    if (s is! LoggedIn || current == null) return;
+    await holder.save(current.withServer(baseUrl).markExpired());
+    state = LoggedIn(s.user, baseUrl, sessionExpired: true);
+  }
+
   /// "Sair": revoke the refresh token (best effort), forget the tokens and wipe
-  /// the local database.
-  Future<void> logout() async {
+  /// the local database. [nextServerUrl] prefills the login form (switching servers).
+  Future<void> logout({String? nextServerUrl}) async {
     final holder = ref.read(sessionHolderProvider);
     final session = holder.current;
-    final url = serverUrl;
+    final url = nextServerUrl ?? serverUrl;
     if (session != null) {
       final api = ref.read(apiClientProvider)?.auth ?? ref.read(authApiFactoryProvider)(session.serverUrl);
       try {
