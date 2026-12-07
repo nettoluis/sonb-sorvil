@@ -4,8 +4,9 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use reader_core::limits::MAX_KF8_FRAGMENTS;
 use reader_core::mobi::indx::{read_index, IndxHeader, Tagx};
 use reader_core::mobi::skeleton::{reassemble, Fragment, Skeleton};
 use reader_core::mobi::{fdst, indx};
@@ -13,7 +14,7 @@ use reader_core::{open, style, Align, Block, Book, Format, ReaderError, SECTION_
 use support::epub::PNG_1X1;
 use support::kf8::{combo, fwd_varint, indx_records, Cncx, Kf8Builder, NcxItem, RawEntry};
 use support::mobi::MobiBuilder;
-use support::{book_text, sections, spans, write_temp, Rng};
+use support::{book_text, sample_books_dir, sections, spans, write_temp, Rng};
 
 const JPEG: &[u8] = &[
     0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1,
@@ -543,17 +544,95 @@ fn kf8_fixtures() -> Vec<(String, Vec<u8>)> {
         ("combo.mobi".to_string(), combo(&mobi6, &kf8)),
     ];
     // Real samples, when available (small ones only, to keep the test fast).
-    if let Ok(dir) = std::env::var("SORVIL_SAMPLE_BOOKS") {
+    if let Some(dir) = sample_books_dir() {
         for rel in [
             "calibre/pg55752.calibre.azw3",
             "calibre/pg55752.calibre-both.mobi",
         ] {
-            if let Ok(bytes) = std::fs::read(Path::new(&dir).join(rel)) {
+            if let Ok(bytes) = std::fs::read(dir.join(rel)) {
                 out.push((rel.replace('/', "_"), bytes));
             }
         }
     }
     out
+}
+
+#[test]
+fn kf8_many_bad_fragments_is_bounded() {
+    // One large skeleton without `aid` attributes, then thousands of fragments
+    // (half of them empty) whose insert positions all lie past the end of the
+    // file: each one falls back to the selector repair, which never matches.
+    let filler: String = (0..20_000).map(|i| format!("w{} ", i % 97)).collect();
+    let mut template = format!("<html><head><title>t</title></head><body><p>{filler}</p>");
+    for i in 0..4_000 {
+        if i % 2 == 0 {
+            template.push_str("[[]]");
+        } else {
+            template.push_str(&format!("[[<i>{i}</i>]]"));
+        }
+    }
+    template.push_str("</body></html>");
+    let mut b = Kf8Builder::new().file(&template);
+    b.compress = false;
+    b.per_record = 1_000;
+    b.frag_insert_override = Some(9_999_999_999);
+    let bytes = b.build();
+
+    let t = Instant::now();
+    let result = open_bytes("many-bad-frags.azw3", &bytes);
+    let elapsed = t.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "open took {elapsed:?} ({:?})",
+        result.as_ref().map(|_| ())
+    );
+    if let Ok(book) = result {
+        exercise(&book);
+    }
+}
+
+#[test]
+fn kf8_fragment_caps_and_work_budget() {
+    let text = vec![b'x'; 1 << 20];
+    let skel = |frag_count, length| Skeleton {
+        name: "S".into(),
+        frag_count,
+        start: 0,
+        length,
+    };
+    let frag = |insert_pos, length| Fragment {
+        insert_pos,
+        selector: None,
+        file_number: 0,
+        sequence: 0,
+        start: 0,
+        length,
+    };
+
+    // Empty fragments cost nothing in bytes but still count against the caps.
+    let empty = vec![frag(0, 0); MAX_KF8_FRAGMENTS + 1];
+    assert_eq!(
+        reassemble(&text, &[skel(1, 10)], &empty),
+        Err(ReaderError::TooLarge)
+    );
+    assert_eq!(
+        reassemble(&text, &[skel(MAX_KF8_FRAGMENTS + 1, 10)], &[frag(0, 0)]),
+        Err(ReaderError::TooLarge)
+    );
+
+    // Plausible insert positions in a long run of text without tags: every
+    // fragment scans the whole tag-boundary window both ways. The work budget
+    // stops it (Ok or TooLarge), instead of gigabytes of scanning.
+    let n = 50_000;
+    let frags: Vec<Fragment> = (0..n).map(|i| frag(300_000 + i, 1)).collect();
+    let t = Instant::now();
+    let result = reassemble(&text, &[skel(n, text.len() - n)], &frags);
+    let elapsed = t.elapsed();
+    assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    assert!(
+        matches!(result, Ok(_) | Err(ReaderError::TooLarge)),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -677,9 +756,9 @@ fn walk_book(name: &str, book: &Book) -> (u32, usize, u64, usize, f64) {
 #[test]
 #[ignore = "needs SORVIL_SAMPLE_BOOKS"]
 fn real_kf8_smoke() {
-    let dir = std::env::var("SORVIL_SAMPLE_BOOKS").expect("set SORVIL_SAMPLE_BOOKS");
+    let dir = sample_books_dir().expect("set SORVIL_SAMPLE_BOOKS");
     let mut files = Vec::new();
-    collect(Path::new(&dir), &mut files);
+    collect(&dir, &mut files);
     let mut totals: Vec<(String, Format, u64)> = Vec::new();
     let mut checked = 0;
     for path in &files {
@@ -727,7 +806,11 @@ fn real_kf8_smoke() {
         totals.push((name, Format::Kf8, chars));
         checked += 1;
     }
-    assert!(checked > 0, "no KF8/AZW3/combo samples in {dir}");
+    assert!(
+        checked > 0,
+        "no KF8/AZW3/combo samples in {}",
+        dir.display()
+    );
 
     // Cross-format sanity: the same book in EPUB / MOBI6 / KF8 has a similar
     // amount of text (reassembly neither drops nor duplicates content).

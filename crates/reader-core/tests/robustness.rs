@@ -7,7 +7,7 @@ use reader_core::{content_hash, open, Block, Book, Format, ReaderError, SECTION_
 use sha2::{Digest, Sha256};
 use support::epub::{EpubBuilder, PNG_1X1};
 use support::mobi::{huff_encode, huff_tables, resolve_filepos, Compression, MobiBuilder};
-use support::{sections, write_temp, Rng};
+use support::{resolve_sample_dir, sample_books_dir, sections, workspace_root, write_temp, Rng};
 
 fn words(seed: usize, units: usize) -> String {
     const W: &[&str] = &[
@@ -537,11 +537,25 @@ fn check_text(book_name: &str, what: &str, text: &str) {
 }
 
 #[test]
+fn sample_books_path_is_relative_to_workspace_root() {
+    // The documented command runs from the repository root, while cargo runs
+    // the tests from this crate's directory.
+    let root = workspace_root();
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("[workspace]"), "{}", root.display());
+    assert_eq!(resolve_sample_dir(".samples"), root.join(".samples"));
+    assert_eq!(
+        resolve_sample_dir("/srv/books/.samples"),
+        Path::new("/srv/books/.samples")
+    );
+}
+
+#[test]
 #[ignore = "needs SORVIL_SAMPLE_BOOKS"]
 fn real_books_smoke() {
-    let dir = std::env::var("SORVIL_SAMPLE_BOOKS").expect("set SORVIL_SAMPLE_BOOKS to a directory");
+    let dir = sample_books_dir().expect("set SORVIL_SAMPLE_BOOKS to a directory");
     let mut files = Vec::new();
-    walk(Path::new(&dir), &mut files);
+    walk(&dir, &mut files);
     let mut checked = 0;
     for path in files {
         let kind = sniff(&path);
@@ -628,5 +642,9 @@ fn real_books_smoke() {
         );
         checked += 1;
     }
-    assert!(checked > 0, "no EPUB/MOBI/KF8 books found in {dir}");
+    assert!(
+        checked > 0,
+        "no EPUB/MOBI/KF8 books found in {}",
+        dir.display()
+    );
 }

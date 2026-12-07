@@ -217,6 +217,8 @@ pub struct Kf8Builder {
     pub full_name: String,
     /// Entries per INDX data record (to exercise multi-record indices).
     pub per_record: usize,
+    /// When set, every FRAG entry claims this insert position (corrupt index).
+    pub frag_insert_override: Option<u64>,
 }
 
 impl Kf8Builder {
@@ -231,6 +233,7 @@ impl Kf8Builder {
             compress: true,
             full_name: "KF8 Test".into(),
             per_record: 2,
+            frag_insert_override: None,
         }
     }
 
@@ -289,6 +292,7 @@ impl Kf8Builder {
         let mut skel = Vec::new();
         let mut frag = Vec::new();
         let mut cncx = Cncx::default();
+        let mut selectors: HashMap<usize, u64> = HashMap::new();
         let mut fid = 0usize;
         for (fi, (p, &s)) in parsed.iter().zip(&starts).enumerate() {
             let bytes = p.full.as_bytes();
@@ -315,7 +319,9 @@ impl Kf8Builder {
             let mut within = 0u64;
             for (seq, &(a, b)) in p.frags.iter().enumerate() {
                 text.extend(&bytes[a..b]);
-                let sel = cncx.push(&format!("P-//*[@aid='{fi}']"));
+                let sel = *selectors
+                    .entry(fi)
+                    .or_insert_with(|| cncx.push(&format!("P-//*[@aid='{fi}']")));
                 let mut body = vec![0x0Fu8];
                 body.extend(values(&[
                     sel,
@@ -325,8 +331,9 @@ impl Kf8Builder {
                     (b - a) as u64,
                 ]));
                 within += (b - a) as u64;
+                let insert = self.frag_insert_override.unwrap_or((s + a) as u64);
                 frag.push(RawEntry {
-                    key: format!("{:010}", s + a).into_bytes(),
+                    key: format!("{insert:010}").into_bytes(),
                     body,
                 });
             }

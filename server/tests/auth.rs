@@ -1,10 +1,10 @@
 mod common;
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[tokio::test]
 async fn health_ok() {
@@ -190,6 +190,8 @@ async fn refresh_reuse_revokes_family() {
     let r3 = b["refresh_token"].as_str().unwrap().to_string();
 
     // Reusing the already-rotated r1 → 401 and the whole family is revoked.
+    // This replay is within the grace window, but r1's successor (r2) was
+    // already used, so it is reuse, not a retried rotation.
     let (status, err) = h
         .post(
             "/v1/auth/refresh",
@@ -217,6 +219,111 @@ async fn refresh_reuse_revokes_family() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+async fn refresh(h: &TestApp, token: &str) -> (StatusCode, Value) {
+    h.post("/v1/auth/refresh", json!({"refresh_token": token}), None)
+        .await
+}
+
+fn refresh_token_of(body: &Value) -> String {
+    body["refresh_token"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn refresh_replay_within_grace_rotates_again() {
+    let h = TestApp::new().await;
+    let u = h.register("alice@example.com").await;
+
+    // r1 → r2 succeeds on the server, but the response is lost on the network.
+    let (status, b) = refresh(&h, &u.refresh).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let lost = refresh_token_of(&b);
+
+    // The client retries with r1 right away: a new pair, same user.
+    let (status, b) = refresh(&h, &u.refresh).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["user"]["id"], u.user_id.as_str());
+    let r2 = refresh_token_of(&b);
+    assert_ne!(r2, lost);
+    assert_ne!(r2, u.refresh);
+    let access = b["access_token"].as_str().unwrap().to_string();
+    let (status, _) = h.get("/v1/me", Some(&access)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The family is still alive: the new token keeps rotating.
+    let (status, b) = refresh(&h, &r2).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let r3 = refresh_token_of(&b);
+
+    // The unused successor that was replaced is now invalid; presenting it is
+    // reuse (someone else saw it), which revokes the family.
+    let (status, err) = refresh(&h, &lost).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(err["error"]["code"], "invalid_refresh_token");
+    let (status, _) = refresh(&h, &r3).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn refresh_replay_after_successor_used_revokes_family() {
+    let h = TestApp::new().await;
+    let u = h.register("alice@example.com").await;
+
+    // r1 → (lost) → retried within the grace window → r2.
+    let (status, _) = refresh(&h, &u.refresh).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, b) = refresh(&h, &u.refresh).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let r2 = refresh_token_of(&b);
+    // r1's current successor (r2) is used.
+    let (status, b) = refresh(&h, &r2).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let r3 = refresh_token_of(&b);
+
+    // Replaying r1 again, still within the window → reuse: 401, family revoked.
+    let (status, err) = refresh(&h, &u.refresh).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(err["error"]["code"], "invalid_refresh_token");
+    let (status, _) = refresh(&h, &r3).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "latest token revoked too");
+}
+
+#[tokio::test]
+async fn refresh_replay_after_grace_window_revokes_family() {
+    let h = TestApp::build(|c| c.refresh_grace = Duration::from_millis(200), vec![]).await;
+    let u = h.register("alice@example.com").await;
+
+    let (status, b) = refresh(&h, &u.refresh).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let r2 = refresh_token_of(&b);
+    tokio::time::sleep(Duration::from_millis(350)).await;
+
+    // Past the window, replaying r1 is reuse even though r2 was never used.
+    let (status, err) = refresh(&h, &u.refresh).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(err["error"]["code"], "invalid_refresh_token");
+    let (status, _) = refresh(&h, &r2).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "family revoked");
+}
+
+#[tokio::test]
+async fn refresh_replay_after_logout_stays_revoked() {
+    let h = TestApp::new().await;
+    let u = h.register("alice@example.com").await;
+    let (status, b) = refresh(&h, &u.refresh).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let r2 = refresh_token_of(&b);
+    let (status, _) = h
+        .post("/v1/auth/logout", json!({"refresh_token": r2}), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Within the grace window, but the successor was revoked by logout: the
+    // session must not come back.
+    let (status, err) = refresh(&h, &u.refresh).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(err["error"]["code"], "invalid_refresh_token");
 }
 
 #[tokio::test]

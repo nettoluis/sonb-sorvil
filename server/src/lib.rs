@@ -49,6 +49,8 @@ pub struct AppState {
     pub registration_code: Option<Arc<str>>,
     /// Serializes write transactions in-process (on top of `BEGIN IMMEDIATE`).
     pub write_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Refresh-token grace window in milliseconds (see `auth::refresh`).
+    pub refresh_grace_ms: i64,
     pub providers: Arc<Vec<Arc<dyn IsbnProvider>>>,
 }
 
@@ -81,6 +83,7 @@ pub async fn build_state(
         login_limiter: Arc::new(LoginRateLimiter::default()),
         registration_code: config.registration_code.as_deref().map(Arc::from),
         write_lock: Arc::new(tokio::sync::Mutex::new(())),
+        refresh_grace_ms: i64::try_from(config.refresh_grace.as_millis()).unwrap_or(i64::MAX),
         providers: Arc::new(providers),
     })
 }
