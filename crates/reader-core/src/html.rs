@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::states::RawKind;
@@ -15,6 +16,7 @@ use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 
+use crate::css::{self, Decls, Stylesheet};
 use crate::model::{style, Align, Block, Span};
 use crate::util::{collapse_ws, is_html_ws, to_u32};
 
@@ -42,6 +44,8 @@ const KEPT_ATTRS: &[&str] = &[
     "epub:type",
     "type",
     "title",
+    "class",
+    "rel",
 ];
 
 impl Attrs {
@@ -131,6 +135,11 @@ pub(crate) trait Resolver {
     fn link(&self, attrs: &Attrs) -> Option<String>;
     /// Resource id for `<img>` / svg `<image>`, if it can be resolved.
     fn image(&self, attrs: &Attrs) -> Option<String>;
+    /// Parsed stylesheet referenced by `<link rel="stylesheet" href>` (sources
+    /// cache them per book). Formats without CSS keep the default.
+    fn stylesheet(&self, _href: &str) -> Option<Arc<Stylesheet>> {
+        None
+    }
 }
 
 /// Normalized content of one chapter (before sectioning).
@@ -324,65 +333,38 @@ struct Normalizer<'r> {
     builder: Option<Builder>,
     strip_pre_newline: bool,
     default_ctx: Ctx,
+    /// Stylesheets in document order (`<link>` and `<style>`).
+    sheets: Vec<Arc<Stylesheet>>,
+    /// Text of the `<style>` element being read.
+    style_buf: Option<String>,
 }
 
-fn parse_align(v: &str) -> Option<Align> {
-    match v.trim().to_ascii_lowercase().as_str() {
-        "left" | "start" => Some(Align::Start),
-        "right" | "end" => Some(Align::End),
-        "center" | "middle" => Some(Align::Center),
-        "justify" => Some(Align::Justify),
-        _ => None,
+/// Maximum `<style>` text collected per element.
+const MAX_STYLE_TEXT: usize = css::MAX_CSS_BYTES;
+
+/// True for `<link rel="stylesheet">` (or a `text/css` link without `rel`).
+fn is_stylesheet_link(attrs: &Attrs) -> bool {
+    match attrs.get("rel") {
+        Some(rel) => {
+            let rel = rel.to_ascii_lowercase();
+            let mut tokens = rel.split_ascii_whitespace();
+            tokens.clone().any(|t| t == "stylesheet") && !tokens.any(|t| t == "alternate")
+        }
+        None => attrs
+            .get("type")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/css")),
     }
 }
 
-/// Applies the few inline CSS declarations we honour (alignment, bold/italic/underline,
-/// super/subscript, monospace, `display:none`).
-fn apply_inline_css(css: &str, spec: &mut Spec) {
-    for decl in css.split(';') {
-        let Some((prop, val)) = decl.split_once(':') else {
-            continue;
-        };
-        let prop = prop.trim().to_ascii_lowercase();
-        let val = val.replace("!important", "").trim().to_ascii_lowercase();
-        match prop.as_str() {
-            "text-align" => {
-                if let Some(a) = parse_align(&val) {
-                    spec.align = Some(a);
-                }
-            }
-            "font-weight" => match val.as_str() {
-                "bold" | "bolder" | "600" | "700" | "800" | "900" => spec.style_add |= style::BOLD,
-                "normal" | "lighter" | "100" | "200" | "300" | "400" | "500" => {
-                    spec.style_remove |= style::BOLD
-                }
-                _ => {}
-            },
-            "font-style" => match val.as_str() {
-                "italic" | "oblique" => spec.style_add |= style::ITALIC,
-                "normal" => spec.style_remove |= style::ITALIC,
-                _ => {}
-            },
-            "text-decoration" | "text-decoration-line" => {
-                if val.contains("underline") {
-                    spec.style_add |= style::UNDERLINE;
-                } else if val == "none" {
-                    spec.style_remove |= style::UNDERLINE;
-                }
-            }
-            "vertical-align" => match val.as_str() {
-                "super" => spec.style_add |= style::SUP,
-                "sub" => spec.style_add |= style::SUB,
-                _ => {}
-            },
-            "font-family" => {
-                if val.contains("monospace") {
-                    spec.style_add |= style::MONO;
-                }
-            }
-            "display" if val == "none" => spec.skip = true,
-            _ => {}
-        }
+/// Applies cascaded CSS declarations to an element's spec.
+fn apply_decls(d: &Decls, spec: &mut Spec) {
+    spec.style_add = (spec.style_add & !d.style_remove) | d.style_add;
+    spec.style_remove = (spec.style_remove & !d.style_add) | d.style_remove;
+    if let Some(a) = d.align {
+        spec.align = Some(a);
+    }
+    if d.hidden == Some(true) {
+        spec.skip = true;
     }
 }
 
@@ -435,6 +417,8 @@ impl<'r> Normalizer<'r> {
             builder: None,
             strip_pre_newline: false,
             default_ctx: Ctx::default(),
+            sheets: Vec::new(),
+            style_buf: None,
         }
     }
 
@@ -568,7 +552,22 @@ impl<'r> Normalizer<'r> {
         }
     }
 
-    fn element_spec(&mut self, kind: Kind, attrs: &Attrs) -> Spec {
+    /// Author styles of an element: stylesheet rules, then inline `style`.
+    fn author_decls(&self, name: &str, attrs: &Attrs) -> Decls {
+        let mut d = css::cascade(&self.sheets, name, attrs.get("class"));
+        if let Some(inline) = attrs.get("style") {
+            d.merge(&css::parse_declarations(inline));
+        }
+        d
+    }
+
+    /// True if CSS hides the element (`display: none`).
+    fn css_hidden(&self, name: &str, attrs: &Attrs) -> bool {
+        (!self.sheets.is_empty() || attrs.get("style").is_some())
+            && self.author_decls(name, attrs).hidden == Some(true)
+    }
+
+    fn element_spec(&mut self, name: &str, kind: Kind, attrs: &Attrs) -> Spec {
         let mut spec = Spec::default();
         match kind {
             Kind::Inline(bits) => spec.style_add = bits,
@@ -587,11 +586,11 @@ impl<'r> Normalizer<'r> {
             }
             _ => {}
         }
-        if let Some(a) = attrs.get("align").and_then(parse_align) {
+        if let Some(a) = attrs.get("align").and_then(css::parse_align) {
             spec.align = Some(a);
         }
-        if let Some(css) = attrs.get("style") {
-            apply_inline_css(css, &mut spec);
+        if !self.sheets.is_empty() || attrs.get("style").is_some() {
+            apply_decls(&self.author_decls(name, attrs), &mut spec);
         }
         spec
     }
@@ -722,8 +721,8 @@ impl<'r> Normalizer<'r> {
         self.ensure_builder();
     }
 
-    fn image(&mut self, attrs: &Attrs) {
-        if self.ctx().skip {
+    fn image(&mut self, name: &str, attrs: &Attrs) {
+        if self.ctx().skip || self.css_hidden(name, attrs) {
             return;
         }
         let Some(resource_id) = self.resolver.image(attrs) else {
@@ -754,6 +753,17 @@ impl<'r> Normalizer<'r> {
 impl HtmlSink for Normalizer<'_> {
     fn start(&mut self, name: &str, attrs: &Attrs, self_closing: bool) {
         let kind = classify(name);
+        match name {
+            "link" if is_stylesheet_link(attrs) => {
+                if let Some(sheet) = attrs.get("href").and_then(|h| self.resolver.stylesheet(h)) {
+                    if !sheet.is_empty() {
+                        self.sheets.push(sheet);
+                    }
+                }
+            }
+            "style" if !self_closing => self.style_buf = Some(String::new()),
+            _ => {}
+        }
         if kind == Kind::Body {
             if let Some(i) = self.stack.iter().rposition(|f| f.kind == Kind::Head) {
                 self.stack.truncate(i);
@@ -767,9 +777,9 @@ impl HtmlSink for Normalizer<'_> {
         }
         match kind {
             Kind::Br => self.line_break(),
-            Kind::Img => self.image(attrs),
+            Kind::Img => self.image(name, attrs),
             Kind::Hr => {
-                if self.ctx().svg {
+                if self.ctx().svg || self.css_hidden(name, attrs) {
                     return;
                 }
                 self.implicit_closes(kind);
@@ -783,7 +793,7 @@ impl HtmlSink for Normalizer<'_> {
                 self.flush();
                 self.record_ids(attrs, false);
                 if !self_closing {
-                    let spec = self.element_spec(k, attrs);
+                    let spec = self.element_spec(name, k, attrs);
                     if spec.pre {
                         self.strip_pre_newline = true;
                     }
@@ -793,7 +803,7 @@ impl HtmlSink for Normalizer<'_> {
             k => {
                 self.record_ids(attrs, k == Kind::Anchor);
                 if !self_closing {
-                    let spec = self.element_spec(k, attrs);
+                    let spec = self.element_spec(name, k, attrs);
                     self.push(name, k, spec);
                 }
             }
@@ -801,6 +811,14 @@ impl HtmlSink for Normalizer<'_> {
     }
 
     fn end(&mut self, name: &str) {
+        if name == "style" {
+            if let Some(text) = self.style_buf.take() {
+                let sheet = Stylesheet::parse(&text);
+                if !sheet.is_empty() {
+                    self.sheets.push(Arc::new(sheet));
+                }
+            }
+        }
         let kind = classify(name);
         if kind.is_void() {
             return;
@@ -826,6 +844,12 @@ impl HtmlSink for Normalizer<'_> {
     }
 
     fn text(&mut self, text: &str) {
+        if let Some(buf) = self.style_buf.as_mut() {
+            if buf.len() + text.len() <= MAX_STYLE_TEXT {
+                buf.push_str(text);
+            }
+            return;
+        }
         let ctx = self.ctx();
         if ctx.skip || ctx.svg {
             return;

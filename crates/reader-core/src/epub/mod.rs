@@ -8,12 +8,13 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use zip::result::ZipError;
 use zip::ZipArchive;
 
 use crate::book::{internal_link, Book, RawTocEntry, SectionLookup, Source};
+use crate::css::{Stylesheet, MAX_CSS_BYTES};
 use crate::error::malformed;
 use crate::html::{normalize, Attrs, Chapter, Resolver};
 use crate::limits::{MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY, MAX_ZIP_TOTAL};
@@ -53,6 +54,10 @@ pub(crate) fn resolve_href(base_file: &str, href: &str) -> Option<(String, Optio
         }
     }
     Some((segments.join("/"), fragment))
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 fn zip_error(e: ZipError) -> ReaderError {
@@ -172,9 +177,27 @@ struct EpubSource {
     spine: Vec<SpineItem>,
     chapter_of_path: HashMap<String, usize>,
     cover: Option<String>,
+    /// Parsed stylesheets by zip path (`None` = unreadable / too big).
+    css: Mutex<HashMap<String, Option<Arc<Stylesheet>>>>,
 }
 
 impl EpubSource {
+    /// Parsed stylesheet at a zip path (cached for the whole book).
+    fn stylesheet(&self, path: &str) -> Option<Arc<Stylesheet>> {
+        let name = self.store.resolve(path)?.to_string();
+        if let Some(cached) = lock(&self.css).get(&name) {
+            return cached.clone();
+        }
+        let sheet = self
+            .store
+            .size(&name)
+            .filter(|&size| size <= MAX_CSS_BYTES as u64)
+            .and_then(|_| self.store.read_string(&name).ok())
+            .map(|text| Arc::new(Stylesheet::parse(&text)));
+        lock(&self.css).insert(name, sheet.clone());
+        sheet
+    }
+
     fn chapter_for(&self, path: &str) -> Option<usize> {
         if let Some(&c) = self.chapter_of_path.get(path) {
             return Some(c);
@@ -213,6 +236,11 @@ impl Resolver for EpubResolver<'_> {
             .or_else(|| attrs.get("href"))?;
         let (path, _) = resolve_href(self.base, src)?;
         self.src.store.resolve(&path).map(str::to_string)
+    }
+
+    fn stylesheet(&self, href: &str) -> Option<Arc<Stylesheet>> {
+        let (path, _) = resolve_href(self.base, href)?;
+        self.src.stylesheet(&path)
     }
 }
 
@@ -368,6 +396,7 @@ pub(crate) fn open(path: &Path) -> Result<Book, ReaderError> {
         spine,
         chapter_of_path,
         cover,
+        css: Mutex::new(HashMap::new()),
     };
     let raw_toc = read_toc(&source, &pkg);
     Book::build(Format::Epub, metadata, Box::new(source), raw_toc)

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod book;
+mod css;
 mod detect;
 mod epub;
 mod error;
