@@ -17,6 +17,13 @@ class FakeAuthServer implements HttpClientAdapter {
   int protectedCalls = 0;
   bool refreshFails = false;
   final List<String> seenRefreshTokens = [];
+  final List<Object?> seenAuthorization = [];
+
+  /// Runs while a refresh is in flight (after the server got it, before it answers).
+  Future<void> Function()? duringRefresh;
+
+  /// Same, for protected requests.
+  Future<void> Function()? duringProtected;
 
   ResponseBody _json(int status, Object body) => ResponseBody.fromString(
     jsonEncode(body),
@@ -33,6 +40,7 @@ class FakeAuthServer implements HttpClientAdapter {
       final sent = (options.data as Map)['refresh_token'] as String;
       seenRefreshTokens.add(sent);
       await Future<void>.delayed(const Duration(milliseconds: 30));
+      await duringRefresh?.call();
       if (refreshFails || sent != validRefresh) {
         return _json(401, {
           'error': {'code': 'invalid_refresh_token', 'message': 'Sessão expirada'},
@@ -49,7 +57,9 @@ class FakeAuthServer implements HttpClientAdapter {
       });
     }
     protectedCalls++;
+    seenAuthorization.add(options.headers['Authorization']);
     await Future<void>.delayed(const Duration(milliseconds: 5));
+    await duringProtected?.call();
     if (options.headers['Authorization'] != 'Bearer $validAccess') {
       return _json(401, {
         'error': {'code': 'unauthorized', 'message': 'Token expirado'},
@@ -125,6 +135,85 @@ void main() {
     expect(server.refreshCalls, 1);
     expect(expired, 1);
     expect(holder.current, isNull);
+  });
+
+  test('logout_during_refresh_does_not_resurrect_session', () async {
+    Future<Object> get(ApiClient c) =>
+        c.dio.get<Map<String, dynamic>>('/v1/me').then<Object>((r) => r, onError: (Object e) => e);
+    final bia = StoredSession(
+      user: const ApiUser(id: 'u2', email: 'bia@b.c', displayName: 'Bia'),
+      serverUrl: 'http://sorvil.test',
+      accessToken: 'bia-access',
+      refreshToken: 'bia-refresh',
+    );
+
+    // 1. "Sair" while the refresh is in flight: the rotated tokens are dropped.
+    var server = FakeAuthServer()..validAccess = 'access-new-needed';
+    var store = MemoryTokenStore(session('access-0', 'refresh-0'));
+    var holder = SessionHolder(store, store.session);
+    var expired = 0;
+    var client = ApiClient(
+      baseUrl: 'http://sorvil.test',
+      session: holder,
+      adapter: server,
+      onSessionExpired: () async => expired++,
+    );
+    server.duringRefresh = holder.clear;
+    final r1 = await get(client);
+    expect(server.refreshCalls, 1);
+    expect(holder.current, isNull, reason: 'logged out stays logged out');
+    expect(store.session, isNull);
+    expect(r1, isA<DioException>().having((e) => e.response?.statusCode, 'status', 401));
+    expect(expired, 0);
+
+    // 2. Logout + login as someone else during the refresh: Bia's session is
+    // neither overwritten with Ana's tokens nor used to retry Ana's request.
+    server = FakeAuthServer()..validAccess = 'access-new-needed';
+    store = MemoryTokenStore(session('access-0', 'refresh-0'));
+    holder = SessionHolder(store, store.session);
+    client = ApiClient(baseUrl: 'http://sorvil.test', session: holder, adapter: server);
+    server.duringRefresh = () async {
+      await holder.clear();
+      await holder.save(bia);
+    };
+    final r2 = await get(client);
+    expect(identical(holder.current, bia), isTrue);
+    expect(store.session!.refreshToken, 'bia-refresh');
+    expect(server.seenAuthorization, isNot(contains('Bearer bia-access')));
+    expect(r2, isA<DioException>());
+
+    // 3. A rejected refresh that lands after a new login does not touch the new session.
+    server = FakeAuthServer()
+      ..validAccess = 'access-new-needed'
+      ..refreshFails = true;
+    store = MemoryTokenStore(session('access-0', 'refresh-0'));
+    holder = SessionHolder(store, store.session);
+    expired = 0;
+    client = ApiClient(
+      baseUrl: 'http://sorvil.test',
+      session: holder,
+      adapter: server,
+      onSessionExpired: () async => expired++,
+    );
+    server.duringRefresh = () => holder.save(bia);
+    await get(client);
+    expect(identical(holder.current, bia), isTrue);
+    expect(store.session!.refreshToken, 'bia-refresh');
+    expect(expired, 0, reason: 'the expiry belonged to the replaced session');
+
+    // 4. A late 401 for a request sent with Ana's token never retries with Bia's.
+    server = FakeAuthServer()..validAccess = 'other';
+    store = MemoryTokenStore(session('access-0', 'refresh-0'));
+    holder = SessionHolder(store, store.session);
+    client = ApiClient(baseUrl: 'http://sorvil.test', session: holder, adapter: server);
+    server.duringProtected = () async {
+      server.duringProtected = null;
+      await holder.save(bia); // switched accounts while the request was on the wire
+    };
+    await get(client);
+    expect(server.refreshCalls, 0);
+    expect(identical(holder.current, bia), isTrue);
+    expect(server.seenAuthorization, ['Bearer access-0']);
   });
 
   test('normalizeServerUrl', () {

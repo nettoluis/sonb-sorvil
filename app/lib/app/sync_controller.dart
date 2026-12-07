@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api/errors.dart';
 import '../core/api/models.dart';
+import '../core/sync/sync_engine.dart';
 import 'providers.dart';
 
 enum SyncPhase { idle, syncing, error }
@@ -68,6 +69,9 @@ class SyncController extends Notifier<SyncStatus> {
         _again = false;
         await engine.sync();
       } while (_again && ref.mounted);
+      if (ref.mounted) state = const SyncStatus.idle();
+    } on SyncSuperseded {
+      // Logged out (or switched accounts) mid-sync: nothing went wrong.
       if (ref.mounted) state = const SyncStatus.idle();
     } on ApiException catch (e) {
       if (ref.mounted) state = SyncStatus(SyncPhase.error, error: describeError(e), offline: e.isOffline);

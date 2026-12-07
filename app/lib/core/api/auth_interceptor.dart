@@ -24,12 +24,21 @@ class AuthInterceptor extends Interceptor {
 
   static const _retried = 'sorvil_retried';
 
+  /// The [StoredSession] a request was sent with: a 401 is only retried for the
+  /// same account (never with the tokens of whoever logged in meanwhile).
+  static const _sentWith = 'sorvil_session';
+
   void attach(Dio dio) => _dio = dio;
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    // A retry keeps the token chosen for it in [onError].
+    if (options.extra[_retried] == true) return handler.next(options);
     final s = session.current;
-    if (s != null) options.headers['Authorization'] = 'Bearer ${s.accessToken}';
+    if (s != null) {
+      options.headers['Authorization'] = 'Bearer ${s.accessToken}';
+      options.extra[_sentWith] ??= s;
+    }
     handler.next(options);
   }
 
@@ -40,7 +49,10 @@ class AuthInterceptor extends Interceptor {
       return handler.next(err);
     }
     try {
-      final token = await _freshToken(opts.headers['Authorization'] as String?);
+      final token = await _freshToken(
+        opts.extra[_sentWith] as StoredSession?,
+        opts.headers['Authorization'] as String?,
+      );
       if (token == null) return handler.next(err); // session is gone
       final retry = opts.copyWith(
         headers: {...opts.headers, 'Authorization': 'Bearer $token'},
@@ -63,10 +75,13 @@ class AuthInterceptor extends Interceptor {
   }
 
   /// The token to retry with: the current one if someone already refreshed after
-  /// this request was sent, otherwise the result of the (shared) refresh.
-  Future<String?> _freshToken(String? sentAuthorization) {
+  /// this request was sent, otherwise the result of the (shared) refresh. Null
+  /// when the session is gone or now belongs to another account.
+  Future<String?> _freshToken(StoredSession? sentWith, String? sentAuthorization) {
     final current = session.current;
-    if (current == null) return Future.value(null);
+    if (current == null || sentWith == null || current.user.id != sentWith.user.id) {
+      return Future.value(null);
+    }
     if (sentAuthorization != 'Bearer ${current.accessToken}') {
       return Future.value(current.accessToken);
     }
@@ -80,14 +95,17 @@ class AuthInterceptor extends Interceptor {
         data: {'refresh_token': current.refreshToken},
       );
       final auth = AuthResponse.fromJson(r.data!);
-      await session.save(current.withTokens(auth));
-      return auth.accessToken;
+      if (await session.replaceIf(current, current.withTokens(auth))) return auth.accessToken;
+      // Logged out (or in again) while refreshing: drop the rotated tokens. A
+      // fresh login of the same account may still serve this request.
+      final now = session.current;
+      return now != null && now.user.id == current.user.id ? now.accessToken : null;
     } on DioException catch (e) {
       final status = e.response?.statusCode;
       if (status == 401 || status == 400 || status == 403) {
-        // `invalid_refresh_token` (expired, revoked or reused): log in again.
-        await session.clear();
-        await onSessionExpired?.call();
+        // `invalid_refresh_token` (expired, revoked or reused): log in again,
+        // unless that session was already replaced.
+        if (await session.replaceIf(current, null)) await onSessionExpired?.call();
         return null;
       }
       rethrow; // offline/timeout: keep the session, fail this request

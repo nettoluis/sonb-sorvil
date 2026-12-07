@@ -7,6 +7,7 @@ import '../core/api/client.dart';
 import '../core/api/models.dart';
 import '../core/auth/session.dart';
 import '../core/db/database.dart';
+import '../core/sync/sync_engine.dart';
 import 'providers.dart';
 
 sealed class AuthState {
@@ -74,7 +75,7 @@ class AuthController extends Notifier<AuthState> {
       // Never mix accounts. Also covers owner == null (after logout), in case a
       // sync that was in flight during the logout wrote rows after the wipe.
       // Re-login as the same user (expired session) keeps unsynced local data.
-      await db.wipe();
+      await wipeLocalData(db);
     }
     await db.updateSyncState(SyncStateCompanion(ownerUserId: Value(resp.user.id)));
     await ref
@@ -106,7 +107,7 @@ class AuthController extends Notifier<AuthState> {
       }
     }
     await holder.clear();
-    await ref.read(databaseProvider).wipe();
+    await wipeLocalData(ref.read(databaseProvider));
     state = LoggedOut(serverUrl: url);
   }
 

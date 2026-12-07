@@ -95,4 +95,13 @@ class SessionHolder {
     _current = null;
     return _store.clear();
   }
+
+  /// Compare-and-set: saves [next] only if [expected] is still the current
+  /// session (same object). Async work started for one session (a token
+  /// refresh) must never resurrect or overwrite a logout or another login.
+  Future<bool> replaceIf(StoredSession expected, StoredSession? next) async {
+    if (!identical(_current, expected)) return false;
+    await (next == null ? clear() : save(next));
+    return true;
+  }
 }

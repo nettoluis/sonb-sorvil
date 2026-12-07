@@ -24,6 +24,26 @@ class SyncReport {
   String toString() => 'SyncReport(requests: $requests, pushed: $pushed, pulled: $pulled, conflicts: $conflicts)';
 }
 
+/// The local data changed hands (logout, account switch) while a sync was in
+/// flight; its response was discarded. Not an error to show.
+class SyncSuperseded implements Exception {
+  const SyncSuperseded();
+  @override
+  String toString() => 'SyncSuperseded';
+}
+
+/// Generation of each database's contents, bumped by [wipeLocalData]. In memory:
+/// after a restart no exchange can be in flight.
+final _generations = Expando<int>('sorvil.localDataGeneration');
+
+int localDataGeneration(AppDatabase db) => _generations[db] ?? 0;
+
+/// Logout / account switch: invalidates in-flight syncs, then wipes the data.
+Future<void> wipeLocalData(AppDatabase db) {
+  _generations[db] = localDataGeneration(db) + 1;
+  return db.wipe();
+}
+
 class _Batch {
   _Batch(this.rows);
   final List<PushRow> rows;
@@ -131,7 +151,10 @@ class SyncEngine {
   }
 
   Future<SyncResponse> _exchange(_Batch batch, SyncReport report) async {
+    final generation = localDataGeneration(db);
     final state = await db.getSyncState();
+    final owner = state.ownerUserId;
+    if (owner != null && owner != userId) throw const SyncSuperseded();
     final resp = await api.sync(SyncRequest(cursor: state.cursor, changes: batch.changes));
     report
       ..requests += 1
@@ -142,6 +165,13 @@ class SyncEngine {
     // Everything from one response is applied atomically, cursor included: the
     // cursor only moves forward if the local transaction commits.
     await db.transaction(() async {
+      // Transactions are serialized, so this check holds until the commit: if the
+      // data changed hands while the request was in flight (logout, even followed
+      // by a login as the same user), the response belongs to the old data.
+      final now = await db.getSyncState();
+      if (localDataGeneration(db) != generation || now.ownerUserId != owner) {
+        throw const SyncSuperseded();
+      }
       await hlc.observe(resp.serverTime);
 
       // 1. Push acknowledged.

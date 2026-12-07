@@ -588,6 +588,44 @@ void main() {
     );
   });
 
+  test('exchange_in_flight_during_wipe_is_discarded', () async {
+    setUpDevice();
+    await d.db.updateSyncState(const SyncStateCompanion(ownerUserId: Value(userA)));
+    for (var i = 0; i < 3; i++) {
+      server.seed('books', bookJson('remote-$i', 'Remoto $i'));
+    }
+
+    // "Sair" while the request is on the wire: nothing of it may land in the wiped DB.
+    api.onRequest = (_) async {
+      api.onRequest = null;
+      await wipeLocalData(d.db);
+    };
+    await expectLater(d.engine.sync(), throwsA(isA<SyncSuperseded>()));
+    expect(await d.allBooks(), isEmpty);
+    expect(await d.cursor(), 0);
+
+    // Same with a re-login as the same user (owner restored, fresh DB): the old
+    // exchange would set a cursor past rows this DB never got.
+    await d.db.updateSyncState(const SyncStateCompanion(ownerUserId: Value(userA)));
+    await d.engine.sync();
+    expect(await d.cursor(), server.seq);
+    server.seed('books', bookJson('remote-3', 'Remoto 3'));
+    api.onRequest = (_) async {
+      api.onRequest = null;
+      await wipeLocalData(d.db);
+      await d.db.updateSyncState(const SyncStateCompanion(ownerUserId: Value(userA)));
+    };
+    await expectLater(d.engine.sync(), throwsA(isA<SyncSuperseded>()));
+    expect(await d.allBooks(), isEmpty);
+    expect(await d.cursor(), 0);
+
+    // Another account now owns the DB: this engine must not even push.
+    await d.db.updateSyncState(const SyncStateCompanion(ownerUserId: Value(userB)));
+    final calls = api.calls;
+    await expectLater(d.engine.sync(), throwsA(isA<SyncSuperseded>()));
+    expect(api.calls, calls);
+  });
+
   test('sync is single-flight', () async {
     setUpDevice();
     await d.books.createBook(createdBy: userA, draft: const BookDraft(title: 'A'));
