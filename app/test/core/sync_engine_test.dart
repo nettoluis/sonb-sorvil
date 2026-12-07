@@ -319,7 +319,12 @@ void main() {
 
     await d.engine.sync();
 
-    expect(await d.book(dup), isNull, reason: 'duplicate book deleted');
+    final dupRow = (await d.book(dup))!;
+    expect(dupRow.deleted, isTrue, reason: 'duplicate book deleted (tombstone)');
+    expect(dupRow.dirty, isFalse);
+    expect(dupRow.isbn13, isNull);
+    expect(await d.books.findByIsbn13(isbn), isNotNull);
+    expect((await d.books.findByIsbn13(isbn))!.id, canonical);
     final merged = (await d.userBook(userBookId(userA, canonical)))!;
     expect(merged.status, 'reading', reason: 'newer local entry wins the merge');
     expect(merged.currentPage, 50);
@@ -338,7 +343,51 @@ void main() {
 
     expect(server.row('user_books', userBookId(userA, canonical))!['current_page'], 50);
     expect(server.row('reading_sessions', sessions.single.id)!['book_id'], canonical);
-    expect(server.row('books', dup), isNull);
+    expect(server.row('books', dup)!['deleted'], isTrue);
+    expect(server.row('books', dup)!['isbn13'], isNull);
+  });
+
+  test('isbn_exists on a manual book that was already synced deletes it on the server', () async {
+    setUpDevice();
+    const isbn = '9780306406157';
+    final canonical = bookIdForIsbn(isbn);
+    server.seed('books', bookJson(canonical, 'Canônico', isbn13: isbn, createdBy: userB));
+    final manual = await d.books.createBook(createdBy: userA, draft: const BookDraft(title: 'Manual'));
+    await d.shelf.setStatus(userId: userA, bookId: manual, status: ReadingStatus.reading, today: '2026-12-06');
+    await d.engine.sync();
+    expect(server.row('books', manual)!['deleted'], isFalse);
+
+    await d.books.updateBook(manual, const BookDraft(title: 'Manual', isbn13: isbn));
+    await d.engine.sync();
+
+    expect(server.row('books', manual)!['deleted'], isTrue);
+    expect(server.row('user_books', userBookId(userA, manual))!['deleted'], isTrue);
+    expect(server.row('user_books', userBookId(userA, canonical))!['status'], 'reading');
+    expect(await errorCount(d), 0);
+    expect(await dirtyCount(d), 0);
+  });
+
+  test('another user\'s row is forbidden without server_row and flagged locally', () async {
+    setUpDevice();
+    server.seed('books', bookJson('b1', 'Livro'));
+    server.seed('reading_sessions', sessionJson('their-session', 'b1'), owner: userB);
+    await d.writer.run(
+      (tx) => tx.putSession(
+        ReadingSessionsCompanion.insert(
+          id: 'their-session',
+          bookId: 'b1',
+          date: '2026-12-06',
+          pages: 3,
+          source: 'manual',
+          createdAt: 1,
+          modifiedAt: 0,
+        ),
+      ),
+    );
+    await d.engine.sync();
+    final s = (await d.session('their-session'))!;
+    expect(s.syncError, 'forbidden');
+    expect(s.dirty, isFalse);
   });
 
   test('session_before_book_in_pull_is_kept', () async {

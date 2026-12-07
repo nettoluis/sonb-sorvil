@@ -89,8 +89,13 @@ class FakeSyncServer {
     );
 
     if (table != SyncTableName.books) {
-      if (stored != null && stored.owner != userId) return conflict('forbidden');
-      if (table == SyncTableName.userSettings && id != userId) return conflict('forbidden');
+      // Rows owned by someone else: forbidden, never leaking their server_row.
+      if (stored != null && stored.owner != userId) {
+        return SyncConflict(table: table, id: id, reason: 'forbidden');
+      }
+      if (table == SyncTableName.userSettings && id != userId) {
+        return SyncConflict(table: table, id: id, reason: 'forbidden');
+      }
       if (table != SyncTableName.userSettings) {
         final bookId = incoming['book_id'] as String?;
         if (bookId == null || !tables[SyncTableName.books]!.containsKey(bookId)) {
@@ -99,8 +104,10 @@ class FakeSyncServer {
       }
     } else {
       final isbn13 = incoming['isbn13'] as String?;
-      if (isbn13 != null) {
-        if (normalizeIsbn(isbn13) != isbn13) return conflict('invalid_isbn');
+      final alive = incoming['deleted'] != true;
+      if (isbn13 != null && normalizeIsbn(isbn13) != isbn13) return conflict('invalid_isbn');
+      // isbn_exists / bad_id only apply to non-deleted incoming rows.
+      if (isbn13 != null && alive) {
         for (final other in rows.values) {
           if (other.row['id'] != id && other.row['isbn13'] == isbn13) {
             return conflict('isbn_exists', canonical: other.row['id'] as String);
@@ -108,7 +115,8 @@ class FakeSyncServer {
         }
         if (stored == null && id != bookIdForIsbn(isbn13)) return conflict('bad_id');
       }
-      if (incoming['deleted'] == true && stored != null && stored.row['created_by'] != userId) {
+      if (stored == null && incoming['created_by'] != userId) return conflict('forbidden');
+      if (!alive && stored != null && stored.row['created_by'] != userId) {
         return conflict('forbidden');
       }
     }

@@ -159,7 +159,7 @@ class SyncResponse {
   };
 }
 
-enum ApiErrorKind { network, timeout, badUrl, notSorvil, server, unauthorized, cancelled }
+enum ApiErrorKind { network, refused, timeout, badUrl, notSorvil, server, unauthorized, cancelled }
 
 /// Every failure from the API layer is turned into this; `code` is the server's
 /// snake_case error code when there is one.
@@ -171,7 +171,8 @@ class ApiException implements Exception {
   final String? code;
   final String? message;
 
-  bool get isOffline => kind == ApiErrorKind.network || kind == ApiErrorKind.timeout;
+  bool get isOffline =>
+      kind == ApiErrorKind.network || kind == ApiErrorKind.timeout || kind == ApiErrorKind.refused;
 
   @override
   String toString() => 'ApiException($kind, status: $status, code: $code, message: $message)';

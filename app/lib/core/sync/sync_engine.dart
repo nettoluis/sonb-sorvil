@@ -224,7 +224,22 @@ class SyncEngine {
     for (final s in sessions) {
       await tx.putSession(s.toCompanion(true).copyWith(bookId: Value(canonicalId)));
     }
-    await (db.delete(db.books)..where((t) => t.id.equals(dupId))).go();
+    final dup = await (db.select(db.books)..where((t) => t.id.equals(dupId))).getSingleOrNull();
+    if (dup != null && dup.createdBy == userId) {
+      // Delete it everywhere: push a tombstone (the server skips ISBN checks for
+      // deleted rows). The ISBN is stripped so the tombstone can never collide
+      // with the canonical book in any uniqueness check.
+      await tx.putBook(
+        dup.toCompanion(true).copyWith(
+          deleted: const Value(true),
+          isbn13: const Value(null),
+          isbn10: const Value(null),
+        ),
+      );
+    } else {
+      // Someone else's book: only they may delete it; drop our rejected edit.
+      await (db.delete(db.books)..where((t) => t.id.equals(dupId))).go();
+    }
   }
 
   /// Re-queues rows the server rejected (after the user fixed the cause).

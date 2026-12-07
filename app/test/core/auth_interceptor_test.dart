@@ -1,0 +1,137 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sorvil/core/api/client.dart';
+import 'package:sorvil/core/api/models.dart';
+import 'package:sorvil/core/auth/session.dart';
+
+/// Fake server: protected routes accept only the current access token; refresh
+/// rotates tokens and revokes the old refresh token (reuse -> 401).
+class FakeAuthServer implements HttpClientAdapter {
+  String validAccess = 'access-0';
+  String validRefresh = 'refresh-0';
+  int refreshCalls = 0;
+  int protectedCalls = 0;
+  bool refreshFails = false;
+  final List<String> seenRefreshTokens = [];
+
+  ResponseBody _json(int status, Object body) => ResponseBody.fromString(
+    jsonEncode(body),
+    status,
+    headers: {
+      Headers.contentTypeHeader: [Headers.jsonContentType],
+    },
+  );
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    if (options.path == '/v1/auth/refresh') {
+      refreshCalls++;
+      final sent = (options.data as Map)['refresh_token'] as String;
+      seenRefreshTokens.add(sent);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      if (refreshFails || sent != validRefresh) {
+        return _json(401, {
+          'error': {'code': 'invalid_refresh_token', 'message': 'Sessão expirada'},
+        });
+      }
+      final n = refreshCalls;
+      validAccess = 'access-$n';
+      validRefresh = 'refresh-$n';
+      return _json(200, {
+        'user': {'id': 'u1', 'email': 'a@b.c', 'display_name': 'Ana'},
+        'access_token': validAccess,
+        'refresh_token': validRefresh,
+        'expires_in': 900,
+      });
+    }
+    protectedCalls++;
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    if (options.headers['Authorization'] != 'Bearer $validAccess') {
+      return _json(401, {
+        'error': {'code': 'unauthorized', 'message': 'Token expirado'},
+      });
+    }
+    return _json(200, {'ok': true, 'path': options.path});
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+StoredSession session(String access, String refresh) => StoredSession(
+  user: const ApiUser(id: 'u1', email: 'a@b.c', displayName: 'Ana'),
+  serverUrl: 'http://sorvil.test',
+  accessToken: access,
+  refreshToken: refresh,
+);
+
+void main() {
+  test('refresh_single_flight_on_concurrent_401', () async {
+    final server = FakeAuthServer()..validAccess = 'access-new-needed';
+    final store = MemoryTokenStore();
+    final holder = SessionHolder(store, session('access-0', 'refresh-0'));
+    var expired = 0;
+    final client = ApiClient(
+      baseUrl: 'http://sorvil.test',
+      session: holder,
+      adapter: server,
+      onSessionExpired: () async => expired++,
+    );
+
+    // The access token has expired: 6 parallel requests all get 401.
+    final responses = await Future.wait([
+      for (var i = 0; i < 6; i++) client.dio.get<Map<String, dynamic>>('/v1/me?i=$i'),
+    ]);
+
+    expect(responses.every((r) => r.statusCode == 200), isTrue);
+    expect(server.refreshCalls, 1, reason: 'one refresh for all concurrent 401s');
+    expect(server.seenRefreshTokens, ['refresh-0']);
+    expect(holder.current!.accessToken, 'access-1');
+    expect(holder.current!.refreshToken, 'refresh-1');
+    expect(store.session!.refreshToken, 'refresh-1', reason: 'rotated token persisted');
+    expect(expired, 0, reason: 'no spurious logout');
+
+    // A late 401 for a request sent with the old token retries with the new one
+    // instead of refreshing again (which would reuse a revoked token).
+    final late = await client.dio.get<Map<String, dynamic>>(
+      '/v1/me',
+      options: Options(headers: {'Authorization': 'Bearer access-0'}),
+    );
+    expect(late.statusCode, 200);
+    expect(server.refreshCalls, 1);
+  });
+
+  test('failed refresh logs out once and other 401 codes are not refreshed', () async {
+    final server = FakeAuthServer()
+      ..validAccess = 'other'
+      ..refreshFails = true;
+    final holder = SessionHolder(MemoryTokenStore(), session('access-0', 'refresh-0'));
+    var expired = 0;
+    final client = ApiClient(
+      baseUrl: 'http://sorvil.test',
+      session: holder,
+      adapter: server,
+      onSessionExpired: () async => expired++,
+    );
+    final results = await Future.wait([
+      for (var i = 0; i < 3; i++)
+        client.sync.sync(SyncRequest(cursor: 0)).then<Object>((r) => r, onError: (Object e) => e),
+    ]);
+    expect(results.every((r) => r is ApiException && r.kind == ApiErrorKind.unauthorized), isTrue);
+    expect(server.refreshCalls, 1);
+    expect(expired, 1);
+    expect(holder.current, isNull);
+  });
+
+  test('normalizeServerUrl', () {
+    expect(normalizeServerUrl(' 192.168.0.10:8080/ '), 'http://192.168.0.10:8080');
+    expect(normalizeServerUrl('https://sorvil.casa'), 'https://sorvil.casa');
+    expect(normalizeServerUrl(''), isNull);
+    expect(normalizeServerUrl('ftp://x'), isNull);
+    expect(normalizeServerUrl('http://'), isNull);
+  });
+}
