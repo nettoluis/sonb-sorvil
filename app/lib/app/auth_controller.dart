@@ -70,8 +70,11 @@ class AuthController extends Notifier<AuthState> {
   Future<void> _establish(String base, AuthResponse resp) async {
     final db = ref.read(databaseProvider);
     final owner = (await db.getSyncState()).ownerUserId;
-    if (owner != null && owner != resp.user.id) {
-      await db.wipe(); // never mix two accounts' data
+    if (owner != resp.user.id) {
+      // Never mix accounts. Also covers owner == null (after logout), in case a
+      // sync that was in flight during the logout wrote rows after the wipe.
+      // Re-login as the same user (expired session) keeps unsynced local data.
+      await db.wipe();
     }
     await db.updateSyncState(SyncStateCompanion(ownerUserId: Value(resp.user.id)));
     await ref
