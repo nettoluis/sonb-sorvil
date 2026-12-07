@@ -1,6 +1,6 @@
 //! Configuration from environment variables.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
 
@@ -37,6 +37,9 @@ pub struct Config {
     /// `DATA_DIR`: overrides where `jwt_secret` is persisted.
     pub data_dir: Option<PathBuf>,
     pub argon2: Argon2Cost,
+    /// How long a just-rotated refresh token may be presented again (a
+    /// retry after a lost response) without being treated as reuse.
+    pub refresh_grace: Duration,
 }
 
 pub const DEFAULT_DATABASE_URL: &str = "sqlite://data/sorvil.db";
@@ -51,6 +54,7 @@ impl Default for Config {
             registration_code: None,
             data_dir: None,
             argon2: Argon2Cost::default(),
+            refresh_grace: crate::auth::refresh::REFRESH_GRACE,
         }
     }
 }
