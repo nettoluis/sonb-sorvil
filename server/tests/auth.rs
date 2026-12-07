@@ -347,3 +347,35 @@ async fn unknown_route_uses_error_format() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(err["error"]["code"], "not_found");
 }
+
+#[tokio::test]
+async fn gzip_responses_and_body_limit() {
+    use axum::{
+        body::Body,
+        http::{header, Request},
+    };
+    use tower::ServiceExt;
+
+    let h = TestApp::new().await;
+    let alice = h.register("alice@example.com").await;
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/sync")
+        .header(header::AUTHORIZATION, format!("Bearer {}", alice.access))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .body(Body::from(
+            json!({"cursor": 0, "changes": empty_changes()}).to_string(),
+        ))
+        .unwrap();
+    let resp = h.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_ENCODING], "gzip");
+
+    // Over 5 MB → 413 in the API error format.
+    let big = json!({"cursor": 0, "pad": "a".repeat(6 * 1024 * 1024)});
+    let (status, err) = h.post("/v1/sync", big, Some(&alice.access)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(err["error"]["code"], "payload_too_large");
+}
