@@ -78,7 +78,7 @@ sonb-sorvil/
 - Toda chamada de rede tem timeout. Nenhuma tela espera a rede para mostrar dados locais.
 - **Perfil release do Rust:** `lto = "fat"`, `codegen-units = 1`, `strip = true`, `opt-level = 3`. Esse perfil precisa ser **repetido em `app/rust/Cargo.toml`**, porque o crate é excluído do workspace e não herda o perfil da raiz. APK com `--split-per-abi` e R8 ligado.
 - **Limites de build nesta máquina:** `CARGO_BUILD_JOBS=3` e, no Gradle, `org.gradle.jvmargs=-Xmx2g` com `org.gradle.workers.max=2`. Sempre fazer `source scripts/env.sh`.
-- Commits pequenos e frequentes no branch do agente. Mensagens terminam com `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commits pequenos e frequentes no branch de cada tarefa.
 
 ## Contrato (vira `docs/api.md` na Tarefa 0)
 
