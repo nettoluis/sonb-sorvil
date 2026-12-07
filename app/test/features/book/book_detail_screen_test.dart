@@ -1,4 +1,4 @@
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -78,6 +78,57 @@ void main() {
     await tester.tap(find.text('Concluir'));
     await settle(tester);
     expect((await entry()).finishedOn, '2026-12-08');
+
+    await tester.pumpWidget(const SizedBox());
+    await closeDb(tester, db);
+  });
+
+  testWidgets('malformed or future synced dates still open the date picker', (tester) async {
+    final clock = FakeClock(DateTime(2026, 12, 7, 20));
+    final db = AppDatabase(NativeDatabase.memory());
+    final hlc = Hlc(db, clock);
+    final writer = LocalWriter(db, hlc);
+    late String bookId;
+    await tester.runAsync(() async {
+      bookId = await BooksRepository(db, writer, hlc).createBook(
+        createdBy: user.id,
+        draft: const BookDraft(title: 'Dom Casmurro', pageCount: 200),
+      );
+      // As pulled from the server, which does not validate date formats.
+      await db.into(db.userBooks).insert(
+        UserBooksCompanion.insert(
+          id: userBookId(user.id, bookId),
+          bookId: bookId,
+          status: 'finished',
+          startedOn: const Value('ontem'),
+          finishedOn: const Value('2099-01-01'),
+          modifiedAt: 1,
+        ),
+      );
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          clockProvider.overrideWithValue(clock),
+          apiClientProvider.overrideWithValue(null),
+          currentUserProvider.overrideWithValue(user),
+          localWriterProvider.overrideWithValue(writer),
+        ],
+        child: MaterialApp(home: BookDetailScreen(bookId: bookId)),
+      ),
+    );
+    await settle(tester);
+
+    for (final (chip, title) in [('Início: ontem', 'Começou a ler em'), ('Fim: 01/01/2099', 'Terminou em')]) {
+      await tester.tap(find.text(chip));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text(title), findsOneWidget, reason: 'picker opened at today');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    }
 
     await tester.pumpWidget(const SizedBox());
     await closeDb(tester, db);

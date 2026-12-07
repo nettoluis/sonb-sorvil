@@ -355,11 +355,14 @@ class _ShelfCard extends ConsumerWidget {
 
   Future<void> _editDate(BuildContext context, WidgetRef ref, UserBookRow e, {required bool start}) async {
     final today = parseDay(localDateString(ref.read(clockProvider).now()));
+    final first = DateTime.utc(1950);
     final currentValue = start ? e.startedOn : e.finishedOn;
+    // Synced dates may be malformed or out of the picker's range: start at today then.
+    final stored = currentValue == null ? null : tryParseDay(currentValue);
     final picked = await showDatePicker(
       context: context,
-      initialDate: currentValue != null ? parseDay(currentValue) : today,
-      firstDate: DateTime.utc(1950),
+      initialDate: stored == null || stored.isAfter(today) || stored.isBefore(first) ? today : stored,
+      firstDate: first,
       lastDate: today,
       helpText: start ? 'Começou a ler em' : 'Terminou em',
     );

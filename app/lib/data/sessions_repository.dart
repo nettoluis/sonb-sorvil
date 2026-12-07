@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 
 import '../core/clock.dart';
+import '../core/dates.dart';
 import '../core/db/database.dart';
 import '../core/ids.dart';
 import '../domain/reading_log.dart';
@@ -20,14 +21,21 @@ class SessionsRepository {
   final LocalWriter writer;
   final Clock clock;
 
-  /// Local date -> pages read (non-deleted sessions). Drives streak, goal, heatmap.
+  /// Local date -> pages read (non-deleted sessions). Drives streak, goal, heatmap
+  /// and statistics. Sessions whose `date` is not a valid `yyyy-MM-dd` (synced
+  /// rows: the server does not validate it) are left out instead of breaking them.
   Stream<Map<String, int>> watchPagesByDate() => db
       .customSelect(
         'SELECT date, SUM(pages) AS total FROM reading_sessions WHERE deleted = 0 GROUP BY date',
         readsFrom: {db.readingSessions},
       )
       .watch()
-      .map((rows) => {for (final r in rows) r.read<String>('date'): r.read<int>('total')});
+      .map(
+        (rows) => {
+          for (final r in rows)
+            if (tryParseDay(r.read<String>('date')) != null) r.read<String>('date'): r.read<int>('total'),
+        },
+      );
 
   Stream<List<SessionWithBook>> watchForBook(String bookId) => _watch(
     db.readingSessions.bookId.equals(bookId) & db.readingSessions.deleted.equals(false),
