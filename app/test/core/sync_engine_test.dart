@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sorvil/core/api/models.dart';
 import 'package:sorvil/core/db/database.dart';
 import 'package:sorvil/core/ids.dart';
+import 'package:sorvil/core/sync/sync_engine.dart';
 import 'package:sorvil/data/books_repository.dart';
 import 'package:sorvil/domain/reading_log.dart';
 import 'package:sorvil/domain/reading_status.dart';
@@ -243,6 +246,58 @@ void main() {
     expect(await dirtyCount(d), 0);
     expect(server.tables['reading_sessions'], hasLength(4));
     expect(server.tables['user_books'], hasLength(6));
+  });
+
+  test('batches_split_by_encoded_size', () async {
+    setUpDevice();
+    const cap = 16 * 1024;
+    final engine = SyncEngine(db: d.db, api: api, hlc: d.hlc, userId: userA, clock: d.clock, maxBatchBytes: cap);
+    // ~6 KB of UTF-8 per book (accents are 2 bytes each): 12 of them fit in 500
+    // rows but not in one 16 KiB body.
+    final description = 'Sinopse longa com acentuação: é, ç, ã. ' * 135;
+    final bookIds = <String>[];
+    for (var i = 0; i < 12; i++) {
+      bookIds.add(
+        await d.books.createBook(
+          createdBy: userA,
+          draft: BookDraft(title: 'Livro $i', pageCount: 100, description: description),
+        ),
+      );
+    }
+    for (final id in bookIds) {
+      await d.shelf.setStatus(userId: userA, bookId: id, status: ReadingStatus.reading, today: '2026-12-06');
+    }
+
+    await engine.sync();
+
+    final pushedInOrder = <String>[];
+    for (final r in server.requests) {
+      expect(utf8.encode(jsonEncode(r)).length, lessThanOrEqualTo(cap), reason: 'request body over the cap');
+      final changes = r['changes'] as Map;
+      for (final t in SyncTableName.all) {
+        for (final _ in changes[t] as List) {
+          pushedInOrder.add(t);
+        }
+      }
+    }
+    expect(server.requests.length, greaterThanOrEqualTo(6), reason: 'two books per request');
+    expect(pushedInOrder, hasLength(24));
+    expect(pushedInOrder.lastIndexOf('books'), lessThan(pushedInOrder.indexOf('user_books')));
+    expect(server.tables['books'], hasLength(12));
+    expect(server.tables['user_books'], hasLength(12));
+    expect(await dirtyCount(d), 0);
+    expect(await errorCount(d), 0);
+
+    // A single row bigger than the cap still goes (alone) instead of blocking the queue.
+    await d.books.createBook(
+      createdBy: userA,
+      draft: BookDraft(title: 'Enorme', description: 'x' * (cap * 2)),
+    );
+    await d.books.createBook(createdBy: userA, draft: const BookDraft(title: 'Pequeno'));
+    final before = server.requests.length;
+    await engine.sync();
+    expect(server.requests.length - before, 2);
+    expect(await dirtyCount(d), 0);
   });
 
   test('conflict_with_server_row_overwrites_local', () async {

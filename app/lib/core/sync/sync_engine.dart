@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
@@ -55,7 +56,14 @@ class SyncEngine {
     required this.userId,
     this.clock = const SystemClock(),
     this.maxBatch = 500,
+    this.maxBatchBytes = defaultMaxBatchBytes,
   }) : tables = SyncTables(db);
+
+  /// The server rejects bodies over 5 MiB (413); stay well below it.
+  static const defaultMaxBatchBytes = 2 * 1024 * 1024;
+
+  /// Room for `{"cursor":…,"changes":{"books":[],…}}` around the rows.
+  static const _envelopeBytes = 256;
 
   final AppDatabase db;
   final SyncApi api;
@@ -63,6 +71,7 @@ class SyncEngine {
   final String userId;
   final Clock clock;
   final int maxBatch;
+  final int maxBatchBytes;
   final SyncTables tables;
 
   /// Test hook: runs inside each response's transaction, right before commit.
@@ -98,16 +107,27 @@ class SyncEngine {
     return report;
   }
 
-  /// All dirty rows, books first, split into requests of at most [maxBatch] rows.
+  /// All dirty rows, books first, split into requests of at most [maxBatch] rows
+  /// and [maxBatchBytes] of JSON. Order is kept, so every dirty book still goes
+  /// before its dependents; a single row bigger than the cap goes alone.
   Future<List<_Batch>> _collectBatches() async {
-    final rows = <PushRow>[];
+    final batches = <_Batch>[];
+    var rows = <PushRow>[];
+    var bytes = _envelopeBytes;
     for (final t in tables.ordered) {
-      rows.addAll(await t.dirtyRows());
+      for (final r in await t.dirtyRows()) {
+        final size = utf8.encode(jsonEncode(r.json)).length + 1; // + the comma
+        if (rows.isNotEmpty && (rows.length >= maxBatch || bytes + size > maxBatchBytes)) {
+          batches.add(_Batch(rows));
+          rows = [];
+          bytes = _envelopeBytes;
+        }
+        rows.add(r);
+        bytes += size;
+      }
     }
-    return [
-      for (var i = 0; i < rows.length; i += maxBatch)
-        _Batch(rows.sublist(i, math.min(i + maxBatch, rows.length))),
-    ];
+    if (rows.isNotEmpty) batches.add(_Batch(rows));
+    return batches;
   }
 
   Future<SyncResponse> _exchange(_Batch batch, SyncReport report) async {
