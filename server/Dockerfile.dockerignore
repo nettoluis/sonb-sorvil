@@ -1,0 +1,13 @@
+# Build-context filter for server/Dockerfile (BuildKit reads <Dockerfile>.dockerignore).
+.git
+**/target
+app
+docs
+dist
+.samples
+.claude
+data
+server/data
+**/*.db
+**/*.db-shm
+**/*.db-wal
