@@ -213,8 +213,7 @@ class ReaderPage {
 
 /// The pages of one section for one [LayoutSpec]. Owns the painters.
 class PaginatedSection {
-  PaginatedSection({required this.section, required this.pages, required List<BlockLayout> layouts})
-    : _layouts = layouts;
+  PaginatedSection({required this.section, required this.pages, required this._layouts});
 
   final EbookSection section;
   final List<ReaderPage> pages;

@@ -52,6 +52,7 @@ dependencies:
   intl: ^0.20.3
   meta: ^1.19.0
   collection: ^1.19.1
+  file_picker: ^13.5.0
 
 dev_dependencies:
   flutter_test:

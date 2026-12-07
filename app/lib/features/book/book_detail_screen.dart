@@ -12,7 +12,9 @@ import '../../data/sessions_repository.dart';
 import '../../domain/reading_status.dart';
 import '../../ui/book_cover.dart';
 import '../../ui/widgets.dart';
+import '../import/import_ebook.dart';
 import '../logging/log_reading_sheet.dart';
+import '../reader/reader_providers.dart';
 
 class BookDetailScreen extends ConsumerWidget {
   const BookDetailScreen({super.key, required this.bookId});
@@ -149,20 +151,10 @@ class _DetailBody extends ConsumerWidget {
               ),
             ),
             const SizedBox(width: 12),
-            Expanded(
-              // Wave 2: opens the e-book reader (lib/features/reader).
-              child: Tooltip(
-                message: 'O leitor de e-books chega na próxima versão',
-                child: OutlinedButton.icon(
-                  key: const Key('open-ebook'),
-                  onPressed: null,
-                  icon: const Icon(Icons.chrome_reader_mode_outlined),
-                  label: const Text('Abrir e-book'),
-                ),
-              ),
-            ),
+            Expanded(child: _EbookButton(bookId: book.id, entry: entry)),
           ],
         ),
+        if (entry?.ebookHash != null) _MissingEbookHint(hash: entry!.ebookHash!),
         if (book.description != null) ...[
           const SizedBox(height: 24),
           const SectionHeader('Sinopse'),
@@ -440,6 +432,63 @@ class _SessionTile extends ConsumerWidget {
           );
           if (ok == true) await ref.read(sessionsRepositoryProvider).deleteSession(r.id);
         },
+      ),
+    );
+  }
+}
+
+/// "Abrir e-book" when this book's file is on the device, otherwise "Importar
+/// e-book" (file picker; the file gets linked to this book).
+class _EbookButton extends ConsumerWidget {
+  const _EbookButton({required this.bookId, required this.entry});
+  final String bookId;
+  final UserBookRow? entry;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final hash = entry?.ebookHash;
+    final path = hash == null ? null : ref.watch(ebookFileProvider(hash)).value;
+    if (path != null) {
+      return OutlinedButton.icon(
+        key: const Key('open-ebook'),
+        onPressed: () => context.push(Routes.reader(bookId)),
+        icon: const Icon(Icons.chrome_reader_mode_outlined),
+        label: const Text('Abrir e-book'),
+      );
+    }
+    return OutlinedButton.icon(
+      key: const Key('import-ebook'),
+      onPressed: () => importEbookFlow(context, ref, forBookId: bookId),
+      icon: const Icon(Icons.upload_file),
+      label: const Text('Importar e-book'),
+    );
+  }
+}
+
+/// The entry has an `ebook_hash` (synced from another device) but the file is
+/// not on this one.
+class _MissingEbookHint extends ConsumerWidget {
+  const _MissingEbookHint({required this.hash});
+  final String hash;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final file = ref.watch(ebookFileProvider(hash));
+    if (file.isLoading || file.value != null) return const SizedBox.shrink();
+    final t = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Row(
+        children: [
+          Icon(Icons.info_outline, size: 18, color: t.colorScheme.onSurfaceVariant),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Importe o arquivo deste livro neste aparelho',
+              style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant),
+            ),
+          ),
+        ],
       ),
     );
   }

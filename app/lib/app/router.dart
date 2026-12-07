@@ -9,6 +9,7 @@ import '../features/catalog/catalog_screen.dart';
 import '../features/catalog/scanner_screen.dart';
 import '../features/home/home_screen.dart';
 import '../features/library/library_screen.dart';
+import '../features/reader/reader_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/stats/stats_screen.dart';
 import 'auth_controller.dart';
@@ -25,6 +26,7 @@ abstract final class Routes {
   static const newBook = '/livro-novo';
   static String book(String id) => '/livro/$id';
   static String editBook(String id) => '/livro/$id/editar';
+  static String reader(String bookId) => '/ler/$bookId';
 }
 
 final routerProvider = Provider<GoRouter>((ref) {
@@ -59,6 +61,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: Routes.newBook,
         builder: (_, s) => BookFormScreen(initialIsbn: s.uri.queryParameters['isbn']),
       ),
+      GoRoute(path: '/ler/:id', builder: (_, s) => ReaderScreen(bookId: s.pathParameters['id']!)),
       GoRoute(
         path: '/livro/:id',
         builder: (_, s) => BookDetailScreen(bookId: s.pathParameters['id']!),
