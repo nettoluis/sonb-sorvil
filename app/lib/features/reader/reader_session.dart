@@ -33,7 +33,9 @@ class ReaderCheckpoint {
   final int? startPage;
   final int? endPage;
 
-  /// `round(progress × page_count)` when the page count is known.
+  /// `round(progress × page_count)` when the page count is known and the reader
+  /// moved since it opened (or since the previous checkpoint); null otherwise, so
+  /// opening and closing a book never overwrites a page logged by hand.
   final int? currentPage;
   final int? durationSec;
 
@@ -46,6 +48,7 @@ class ReaderCheckpoint {
 class ReaderSessionTracker {
   ReaderSessionTracker({required double startProgress, required this.pageCount, DateTime Function()? now})
     : _baseline = startProgress,
+      _lastCheckpoint = startProgress,
       _now = now ?? DateTime.now {
     _activeSince = _now();
   }
@@ -53,6 +56,9 @@ class ReaderSessionTracker {
   final int? pageCount;
   final DateTime Function() _now;
   double _baseline;
+
+  /// Position at open / at the previous checkpoint (decides `current_page`).
+  double _lastCheckpoint;
   int _forward = 0;
   Duration _active = Duration.zero;
   DateTime? _activeSince;
@@ -91,9 +97,10 @@ class ReaderSessionTracker {
       progress: progressNow,
       startPage: known ? (_baseline * pc).round() : null,
       endPage: known ? (progressNow * pc).round() : null,
-      currentPage: known ? (progressNow * pc).round().clamp(0, pc) : null,
+      currentPage: known && progressNow != _lastCheckpoint ? (progressNow * pc).round().clamp(0, pc) : null,
       durationSec: active.inSeconds > 0 ? active.inSeconds : null,
     );
+    _lastCheckpoint = progressNow;
     if (cp.recordsSession) {
       _baseline = progressNow;
       _forward = 0;
