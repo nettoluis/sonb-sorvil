@@ -66,3 +66,7 @@ SORVIL_SAMPLE_BOOKS=.samples cargo test -p reader-core --release -- --ignored   
 DATABASE_URL=sqlite:///tmp/sorvil-e2e.db BIND_ADDR=127.0.0.1:18080 cargo run -p sorvil-server &
 (cd app && SORVIL_E2E_URL=http://127.0.0.1:18080 flutter test test/e2e)
 ```
+
+## Licença
+
+MIT — veja [LICENSE](LICENSE).
