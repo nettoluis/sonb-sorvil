@@ -100,6 +100,10 @@ pub fn fragments(index: &Index, decode: &dyn Fn(&[u8]) -> String) -> Vec<Fragmen
         .collect()
 }
 
+/// How far the tag-boundary checks look (tags are never this long; the bound
+/// keeps hostile input from making every insertion scan the whole file).
+pub const ANGLE_SCAN_LIMIT: usize = 64 * 1024;
+
 /// A rebuilt file as a list of byte ranges of the text flow ("piece table"),
 /// so that inserting a fragment does not move the bytes after it.
 struct Pieces {
@@ -147,20 +151,23 @@ impl Pieces {
         self.len += l;
     }
 
-    /// The last `<` or `>` before `at`.
+    /// The last `<` or `>` before `at` (within [`ANGLE_SCAN_LIMIT`] bytes).
     fn last_angle_before(&self, text: &[u8], at: usize) -> Option<u8> {
         let (i, k) = self.locate(at);
         let mut idx = i;
         let mut limit = k;
+        let mut budget = ANGLE_SCAN_LIMIT;
         loop {
             if let Some(&(s, e)) = self.list.get(idx) {
-                let end = if idx == i { s + limit } else { e };
-                let slice = text.get(s..end.min(e)).unwrap_or_default();
+                let end = if idx == i { s + limit } else { e }.min(e);
+                let start = end.saturating_sub(budget).max(s);
+                let slice = text.get(start..end).unwrap_or_default();
                 if let Some(p) = slice.iter().rposition(|&b| b == b'<' || b == b'>') {
                     return slice.get(p).copied();
                 }
+                budget = budget.saturating_sub(slice.len());
             }
-            if idx == 0 {
+            if idx == 0 || budget == 0 {
                 return None;
             }
             idx -= 1;
@@ -168,14 +175,20 @@ impl Pieces {
         }
     }
 
-    /// The first `<` or `>` at or after `at`.
+    /// The first `<` or `>` at or after `at` (within [`ANGLE_SCAN_LIMIT`] bytes).
     fn first_angle_from(&self, text: &[u8], at: usize) -> Option<u8> {
         let (i, k) = self.locate(at);
+        let mut budget = ANGLE_SCAN_LIMIT;
         for (idx, &(s, e)) in self.list.iter().enumerate().skip(i) {
             let from = if idx == i { s + k } else { s };
-            let slice = text.get(from..e).unwrap_or_default();
+            let to = e.min(from.saturating_add(budget));
+            let slice = text.get(from..to).unwrap_or_default();
             if let Some(p) = slice.iter().position(|&b| b == b'<' || b == b'>') {
                 return slice.get(p).copied();
+            }
+            budget = budget.saturating_sub(slice.len());
+            if budget == 0 {
+                break;
             }
         }
         None

@@ -4,7 +4,7 @@
 //! construction of our own. Reasons: XHTML self-closing tags (`<a id="x"/>`,
 //! `<title/>`) behave as in XML, memory stays flat (no DOM), and nesting depth is
 //! bounded by [`MAX_DEPTH`] without recursion. The same normalizer serves EPUB,
-//! MOBI6 and (later) KF8.
+//! MOBI6 and KF8. Author CSS is honoured through [`crate::css`].
 
 use std::cell::RefCell;
 use std::collections::HashSet;

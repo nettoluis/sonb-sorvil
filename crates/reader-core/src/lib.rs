@@ -29,8 +29,8 @@ pub use model::{style, Align, Block, Format, Metadata, Section, Span, TocEntry};
 pub use sectioning::SECTION_CHAR_LIMIT;
 
 /// Opens an e-book, detecting EPUB (zip with `META-INF/container.xml`) or a
-/// `BOOKMOBI` Palm database (MOBI6; KF8 returns [`ReaderError::UnsupportedFormat`]
-/// until Task 4b; combo files are read through their MOBI6 part).
+/// `BOOKMOBI` Palm database: MOBI6, KF8/AZW3, or a MOBI6+KF8 combo (read
+/// through its KF8 part, falling back to the MOBI6 part if that fails).
 pub fn open(path: &Path) -> Result<Book, ReaderError> {
     match detect::detect(path)? {
         detect::Detected::Zip => epub::open(path),

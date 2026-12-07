@@ -28,7 +28,7 @@ use crate::error::malformed;
 use crate::html::{normalize, Attrs, Chapter, Resolver};
 use crate::mobi::headers::Record0;
 use crate::mobi::indx::{read_index, Index, NULL_INDEX};
-use crate::mobi::skeleton::{self, AssembledFile};
+use crate::mobi::skeleton::{self, AssembledFile, ANGLE_SCAN_LIMIT};
 use crate::mobi::{fdst, kindle_links, MobiFile, TextEncoding};
 use crate::model::Format;
 use crate::util::{external_link, find_ci, percent_decode};
@@ -202,13 +202,15 @@ fn body_start(data: &[u8]) -> usize {
 /// (moved past its `>`), not inside a UTF-8 sequence.
 fn insertion_point(data: &[u8], body_end: usize, at: usize, utf8: bool) -> usize {
     let mut p = at.min(data.len()).max(body_end.min(data.len()));
-    let before = data.get(..p).unwrap_or_default();
+    let before = data
+        .get(p.saturating_sub(ANGLE_SCAN_LIMIT)..p)
+        .unwrap_or_default();
     if let Some(i) = before.iter().rposition(|&b| b == b'<' || b == b'>') {
         if before.get(i) == Some(&b'<') {
             p = data
                 .get(p..)
-                .and_then(|t| t.iter().position(|&b| b == b'>'))
-                .map_or(data.len(), |j| p + j + 1);
+                .and_then(|t| t.iter().take(ANGLE_SCAN_LIMIT).position(|&b| b == b'>'))
+                .map_or(p, |j| p + j + 1);
         }
     }
     if utf8 {
