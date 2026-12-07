@@ -80,6 +80,11 @@ impl MobiBuilder {
     }
 
     pub fn build(&self) -> Vec<u8> {
+        pdb(&self.full_name, &self.build_records())
+    }
+
+    /// The PDB records (record 0 first), without the PDB wrapper.
+    pub fn build_records(&self) -> Vec<Vec<u8>> {
         let text = self.text_records();
         let mut records: Vec<Vec<u8>> = vec![Vec::new()]; // record 0 placeholder
         records.extend(text.iter().cloned());
@@ -114,7 +119,7 @@ impl MobiBuilder {
             huff_offset,
             huff_count,
         );
-        pdb(&self.full_name, &records)
+        records
     }
 
     fn record0(
@@ -187,7 +192,7 @@ impl MobiBuilder {
     }
 }
 
-fn exth_block(records: &[(u32, Vec<u8>)]) -> Vec<u8> {
+pub fn exth_block(records: &[(u32, Vec<u8>)]) -> Vec<u8> {
     let mut body = Vec::new();
     for (kind, value) in records {
         body.extend(kind.to_be_bytes());
@@ -242,7 +247,7 @@ fn backward_varint(value: usize) -> Vec<u8> {
 
 /// Trailing entries for one record: the multibyte entry (bit 0) innermost, then one
 /// entry per set bit 1..15 (bit 1 outermost, at the very end).
-fn trailing_entries(flags: u16, next_chunk: &[u8], record_index: usize) -> Vec<u8> {
+pub fn trailing_entries(flags: u16, next_chunk: &[u8], record_index: usize) -> Vec<u8> {
     let mut out = Vec::new();
     if flags & 1 != 0 {
         let overlap = next_chunk

@@ -48,8 +48,8 @@ pub(crate) fn internal_link(
 
 /// A format backend: an ordered list of chapters plus resources.
 ///
-/// Extension point for KF8 (Task 4b): implement this for the reassembled KF8
-/// flows and call [`Book::build`].
+/// Implemented by EPUB (spine items), MOBI6 (page-break chunks) and KF8
+/// (reassembled XHTML files); each calls [`Book::build`].
 pub(crate) trait Source: Send + Sync {
     fn chapter_count(&self) -> usize;
     /// Upper bound of the chapter's text length in UTF-16 units (e.g. its raw byte

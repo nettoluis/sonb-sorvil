@@ -5,7 +5,7 @@ use std::fmt;
 pub enum ReaderError {
     /// I/O failure reading the book file.
     Io(String),
-    /// Not an EPUB / MOBI file, or a variant not supported yet (e.g. KF8).
+    /// Not an EPUB / MOBI file, or an unsupported variant (e.g. unknown compression).
     UnsupportedFormat,
     /// The book is DRM-protected (encrypted EPUB or MOBI with encryption != 0).
     Drm,

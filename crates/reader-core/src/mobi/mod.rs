@@ -3,12 +3,16 @@
 //! image records — is public so it can be reused (KF8, tests, tools).
 
 pub mod exth;
+pub mod fdst;
 pub mod headers;
 pub mod huffcdic;
+pub mod indx;
 pub(crate) mod kf8;
+pub(crate) mod kindle_links;
 pub(crate) mod mobi6;
 pub mod palmdoc;
 pub mod pdb;
+pub mod skeleton;
 pub mod trailing;
 
 use std::path::Path;
@@ -94,17 +98,31 @@ impl MobiFile {
     /// Decompresses `count` text records starting at `first` (absolute indices),
     /// stripping trailing entries first, and concatenates the raw bytes.
     pub fn decompress_records(&self, first: usize, count: usize) -> Result<Vec<u8>, ReaderError> {
-        let pd = &self.record0.palmdoc;
+        self.decompress_records_with(&self.record0, 0, first, count)
+    }
+
+    /// Like [`MobiFile::decompress_records`], but compression, trailing-entry
+    /// flags and HUFF/CDIC records come from `header`, whose record indices are
+    /// relative to record `base` (the KF8 header of a combo file; `base = 0`
+    /// for record 0). `first` is absolute.
+    pub fn decompress_records_with(
+        &self,
+        header: &Record0,
+        base: usize,
+        first: usize,
+        count: usize,
+    ) -> Result<Vec<u8>, ReaderError> {
+        let pd = &header.palmdoc;
         let declared = u64::from(pd.text_length);
         if declared > self.pdb.file_len().saturating_mul(MAX_MOBI_TEXT_RATIO)
             || declared > MAX_MOBI_TEXT as u64
         {
             return Err(malformed("implausible text length"));
         }
-        let flags = self.record0.mobi.extra_data_flags;
+        let flags = header.mobi.extra_data_flags;
         let mut huff = match pd.compression {
             compression::NONE | compression::PALMDOC => None,
-            compression::HUFF_CDIC => Some(self.load_huff()?),
+            compression::HUFF_CDIC => Some(self.load_huff(header, base)?),
             _ => return Err(ReaderError::UnsupportedFormat),
         };
         let mut text = Vec::with_capacity(usize::try_from(declared).unwrap_or(0));
@@ -125,11 +143,14 @@ impl MobiFile {
         Ok(text)
     }
 
-    fn load_huff(&self) -> Result<HuffCdic, ReaderError> {
-        let m = &self.record0.mobi;
-        let first = m.huff_record_offset as usize;
+    fn load_huff(&self, header: &Record0, base: usize) -> Result<HuffCdic, ReaderError> {
+        let m = &header.mobi;
+        let first = (m.huff_record_offset as usize).saturating_add(base);
         let count = m.huff_record_count as usize;
-        if first == 0 || count == 0 || first.saturating_add(count) > self.pdb.record_count() {
+        if m.huff_record_offset == 0
+            || count == 0
+            || first.saturating_add(count) > self.pdb.record_count()
+        {
             return Err(malformed("bad HUFF record range"));
         }
         let huff = self.pdb.record(first)?;
@@ -252,13 +273,19 @@ fn locale_language(locale: u32) -> Option<String> {
 }
 
 /// Opens a `BOOKMOBI` file, routing to MOBI6 or KF8.
+///
+/// - Version ≥ 8 with a SKEL index: standalone KF8; failures (e.g. a truncated
+///   download) are returned as errors, not hidden behind a MOBI6 reading of the
+///   KF8 text. A version-8 header without KF8 indices is read as MOBI6 (like
+///   calibre does for old files with bogus versions).
+/// - EXTH 121 (combo): the KF8 part is preferred; if it fails, the MOBI6 part.
 pub(crate) fn open(path: &Path) -> Result<Book, ReaderError> {
     let fallback_title = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let file = Arc::new(MobiFile::open(path)?);
-    if file.version() >= 8 {
+    if file.version() >= 8 && kf8::has_kf8_indices(&file.record0) {
         return kf8::open(file, &fallback_title);
     }
     if file.kf8_boundary().is_some() {
