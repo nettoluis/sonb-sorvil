@@ -1,3 +1,5 @@
+import 'dart:io' show SocketException;
+
 import 'package:dio/dio.dart';
 
 import 'models.dart';
@@ -16,8 +18,11 @@ ApiException mapDioError(DioException e) {
       return ApiException(ApiErrorKind.network, message: e.message);
     case DioExceptionType.connectionError:
       final text = '${e.error ?? ''} ${e.message ?? ''}';
-      if (text.contains('Connection refused')) {
+      if (_isRefused(e.error, text)) {
         return ApiException(ApiErrorKind.refused, message: e.message);
+      }
+      if (_isUnreachable(e.error, text)) {
+        return ApiException(ApiErrorKind.unreachable, message: e.message);
       }
       if (text.contains('Failed host lookup')) {
         return ApiException(ApiErrorKind.badUrl, message: e.message);
@@ -41,10 +46,25 @@ ApiException mapDioError(DioException e) {
     case DioExceptionType.unknown:
       if (e.error is FormatException) return const ApiException(ApiErrorKind.notSorvil);
       final text = '${e.error ?? ''}';
-      if (text.contains('Connection refused')) return const ApiException(ApiErrorKind.refused);
+      if (_isRefused(e.error, text)) return const ApiException(ApiErrorKind.refused);
+      if (_isUnreachable(e.error, text)) return const ApiException(ApiErrorKind.unreachable);
       return ApiException(ApiErrorKind.network, message: e.message);
   }
 }
+
+// errno values: Linux/Android first, then macOS/iOS.
+const _econnrefused = {111, 61};
+const _ehostunreach = {113, 65};
+
+int? _errno(Object? error) => error is SocketException ? error.osError?.errorCode : null;
+
+bool _isRefused(Object? error, String text) =>
+    _econnrefused.contains(_errno(error)) || text.contains('Connection refused');
+
+/// firewalld's default REJECT (ICMP host-prohibited) and a wrong/stale LAN IP
+/// both surface as "No route to host".
+bool _isUnreachable(Object? error, String text) =>
+    _ehostunreach.contains(_errno(error)) || text.contains('No route to host');
 
 /// Runs [call], mapping dio failures and malformed responses to [ApiException].
 Future<T> guardApi<T>(Future<T> Function() call) async {
@@ -87,6 +107,10 @@ String describeSyncReason(String reason) => switch (reason) {
   _ => reason,
 };
 
+const _firewallHint =
+    'Confira o IP do computador (ele pode mudar quando o roteador reinicia) e se o firewall '
+    'dele libera a porta 8080.';
+
 /// pt-BR message for any error shown to the user.
 String describeError(Object error) {
   if (error is! ApiException) return 'Algo deu errado: $error';
@@ -97,8 +121,10 @@ String describeError(Object error) {
       return 'O servidor não respondeu a tempo. Confira o endereço e se o servidor está '
           'ligado e na mesma rede Wi-Fi.';
     case ApiErrorKind.refused:
-      return 'Conexão recusada: nada respondeu nessa porta. Confira se o servidor está rodando '
-          'e se o firewall do computador libera a porta.';
+      return 'Conexão recusada: nada respondeu nessa porta. Confira se o servidor está rodando. '
+          '$_firewallHint';
+    case ApiErrorKind.unreachable:
+      return 'Servidor inacessível nesse endereço. $_firewallHint';
     case ApiErrorKind.network:
       return 'Sem conexão com o servidor. Confira a rede Wi-Fi e o endereço.';
     case ApiErrorKind.notSorvil:
