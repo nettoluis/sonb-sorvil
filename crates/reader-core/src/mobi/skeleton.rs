@@ -13,7 +13,11 @@
 //! `[skeleton_start, skeleton_start + rebuilt_len)` — the coordinate system of
 //! `kindle:pos` links and NCX entries.
 
+use std::cell::Cell;
+use std::collections::HashMap;
+
 use crate::error::malformed;
+use crate::limits::{MAX_KF8_FRAGMENTS, MAX_KF8_SKELETONS};
 use crate::mobi::indx::Index;
 use crate::util::find_ci;
 use crate::ReaderError;
@@ -104,11 +108,25 @@ pub fn fragments(index: &Index, decode: &dyn Fn(&[u8]) -> String) -> Vec<Fragmen
 /// keeps hostile input from making every insertion scan the whole file).
 pub const ANGLE_SCAN_LIMIT: usize = 64 * 1024;
 
+/// Reassembly work allowed per byte of text flow, on top of [`WORK_BASE`].
+/// A work unit is a piece visited or a byte scanned; every skeleton and every
+/// fragment (empty ones included) costs at least one. Real books use a small
+/// fraction of this; hostile indices hit it and fail with `TooLarge` instead
+/// of keeping a worker thread busy for minutes.
+const WORK_PER_TEXT_BYTE: usize = 32;
+const WORK_BASE: usize = 16 << 20;
+
+/// Longest `aid` value considered by the selector repair.
+const MAX_AID_LEN: usize = 256;
+
 /// A rebuilt file as a list of byte ranges of the text flow ("piece table"),
-/// so that inserting a fragment does not move the bytes after it.
+/// so that inserting a fragment does not move the bytes after it. Pieces keep
+/// their text offsets, so a skeleton byte can always be found again.
 struct Pieces {
     list: Vec<(usize, usize)>,
     len: usize,
+    /// Work units spent so far (see [`WORK_PER_TEXT_BYTE`]).
+    work: Cell<usize>,
 }
 
 impl Pieces {
@@ -117,19 +135,29 @@ impl Pieces {
         Pieces {
             list: if len > 0 { vec![first] } else { Vec::new() },
             len,
+            work: Cell::new(0),
         }
     }
 
-    /// `(piece index, offset in piece)` of position `at` (`at == len` → past the end).
+    fn charge(&self, units: usize) {
+        self.work.set(self.work.get().saturating_add(units));
+    }
+
+    /// `(piece index, offset in piece)` of position `at` (`at >= len` → past the end).
     fn locate(&self, at: usize) -> (usize, usize) {
+        if at >= self.len {
+            return (self.list.len(), 0);
+        }
         let mut acc = 0usize;
         for (i, &(s, e)) in self.list.iter().enumerate() {
             let l = e.saturating_sub(s);
             if at < acc + l {
+                self.charge(i + 1);
                 return (i, at - acc);
             }
             acc += l;
         }
+        self.charge(self.list.len());
         (self.list.len(), 0)
     }
 
@@ -139,6 +167,8 @@ impl Pieces {
             return;
         }
         let (i, k) = self.locate(at.min(self.len));
+        // The pieces after the insertion point are moved.
+        self.charge(self.list.len().saturating_sub(i));
         if k == 0 {
             self.list.insert(i.min(self.list.len()), piece);
         } else if let Some(&(s, e)) = self.list.get(i) {
@@ -162,7 +192,9 @@ impl Pieces {
                 let end = if idx == i { s + limit } else { e }.min(e);
                 let start = end.saturating_sub(budget).max(s);
                 let slice = text.get(start..end).unwrap_or_default();
-                if let Some(p) = slice.iter().rposition(|&b| b == b'<' || b == b'>') {
+                let found = slice.iter().rposition(|&b| b == b'<' || b == b'>');
+                self.charge(1 + slice.len() - found.unwrap_or(0));
+                if let Some(p) = found {
                     return slice.get(p).copied();
                 }
                 budget = budget.saturating_sub(slice.len());
@@ -183,7 +215,9 @@ impl Pieces {
             let from = if idx == i { s + k } else { s };
             let to = e.min(from.saturating_add(budget));
             let slice = text.get(from..to).unwrap_or_default();
-            if let Some(p) = slice.iter().position(|&b| b == b'<' || b == b'>') {
+            let found = slice.iter().position(|&b| b == b'<' || b == b'>');
+            self.charge(1 + found.map_or(slice.len(), |p| p + 1));
+            if let Some(p) = found {
                 return slice.get(p).copied();
             }
             budget = budget.saturating_sub(slice.len());
@@ -198,6 +232,21 @@ impl Pieces {
     fn inside_tag(&self, text: &[u8], at: usize) -> bool {
         self.last_angle_before(text, at) == Some(b'<')
             || self.first_angle_from(text, at) == Some(b'>')
+    }
+
+    /// Rebuilt position just after the text byte at offset `byte`, which must
+    /// be a skeleton byte (those are never removed: it is in exactly one piece).
+    fn position_after(&self, byte: usize) -> Option<usize> {
+        let mut acc = 0usize;
+        for (i, &(s, e)) in self.list.iter().enumerate() {
+            if (s..e).contains(&byte) {
+                self.charge(i + 1);
+                return Some(acc + (byte - s) + 1);
+            }
+            acc += e.saturating_sub(s);
+        }
+        self.charge(self.list.len());
+        None
     }
 
     fn materialize(&self, text: &[u8]) -> Vec<u8> {
@@ -219,31 +268,71 @@ fn selector_aid(selector: &str) -> Option<&str> {
     inner.get(..end).filter(|s| !s.is_empty())
 }
 
-/// Position just after the start tag carrying `aid="X"` in `data`.
-fn after_aid_tag(data: &[u8], aid: &str) -> Option<usize> {
-    for quote in ['"', '\''] {
-        let needle = format!("aid={quote}{aid}{quote}");
-        if let Some(i) = find_ci(data, needle.as_bytes(), 0) {
-            let gt = data.get(i..)?.iter().position(|&b| b == b'>')?;
-            return Some(i + gt + 1);
+/// For every `aid="X"` / `aid='X'` of the skeleton `text[start..end]`, the text
+/// offset of the `>` that closes its start tag (keys lowercased, first
+/// occurrence wins). One linear pass per skeleton, so each repaired fragment
+/// costs a lookup instead of a copy and scan of the whole rebuilt file.
+fn aid_tag_ends(text: &[u8], start: usize, end: usize) -> HashMap<Vec<u8>, usize> {
+    let skel = text.get(start..end).unwrap_or_default();
+    let mut map = HashMap::new();
+    let mut from = 0;
+    // First `>` at or after the latest occurrence (`skel.len()`: none left).
+    let mut gt = 0;
+    while let Some(i) = find_ci(skel, b"aid=", from) {
+        from = i + 4;
+        let Some(&quote) = skel.get(from).filter(|&&c| c == b'"' || c == b'\'') else {
+            continue;
+        };
+        let value_start = from + 1;
+        let window = skel
+            .get(value_start..skel.len().min(value_start + MAX_AID_LEN + 1))
+            .unwrap_or_default();
+        let Some(value) = window
+            .iter()
+            .position(|&c| c == quote)
+            .filter(|&n| n > 0)
+            .and_then(|n| window.get(..n))
+        else {
+            continue;
+        };
+        if gt < i {
+            gt = skel
+                .get(i..)
+                .and_then(|rest| rest.iter().position(|&b| b == b'>'))
+                .map_or(skel.len(), |p| i + p);
+        }
+        if gt < skel.len() {
+            map.entry(value.to_ascii_lowercase()).or_insert(start + gt);
         }
     }
-    None
+    map
 }
 
-/// Rebuilds every file. Fails only on inconsistent sizes (fragments that would
-/// produce more bytes than the text holds); bad insert positions are repaired
-/// via the selector's `aid`, or the fragment is appended.
+/// Rebuilds every file. Fails on inconsistent sizes (fragments that would
+/// produce more bytes than the text holds), and with `TooLarge` past the
+/// skeleton / fragment caps or the work budget. Bad insert positions are
+/// repaired via the selector's `aid`, or the fragment is appended.
 pub fn reassemble(
     text: &[u8],
     skels: &[Skeleton],
     frags: &[Fragment],
 ) -> Result<Vec<AssembledFile>, ReaderError> {
+    if skels.len() > MAX_KF8_SKELETONS || frags.len() > MAX_KF8_FRAGMENTS {
+        return Err(ReaderError::TooLarge);
+    }
     let budget = text.len();
+    let work_limit = text
+        .len()
+        .saturating_mul(WORK_PER_TEXT_BYTE)
+        .saturating_add(WORK_BASE);
+    let mut work = 0usize;
     let mut used = 0usize;
     let mut next_frag = 0usize;
     let mut files = Vec::with_capacity(skels.len());
     for skel in skels {
+        if skel.frag_count > MAX_KF8_FRAGMENTS {
+            return Err(ReaderError::TooLarge);
+        }
         let s_start = skel.start.min(text.len());
         let s_end = skel.start.saturating_add(skel.length).min(text.len());
         // Declared sizes: every text byte belongs to one skeleton or fragment,
@@ -253,12 +342,16 @@ pub fn reassemble(
             return Err(malformed("KF8 skeletons exceed the text size"));
         }
         let mut pieces = Pieces::new((s_start, s_end));
+        pieces.charge(1);
+        // Built on the first fragment of the skeleton that needs a repair.
+        let mut aid_ends: Option<HashMap<Vec<u8>, usize>> = None;
         let mut base = skel.start.saturating_add(skel.length);
         for _ in 0..skel.frag_count {
             let Some(frag) = frags.get(next_frag) else {
                 break;
             };
             next_frag += 1;
+            pieces.charge(1);
             let f_start = base.min(text.len());
             let f_end = base.saturating_add(frag.length).min(text.len());
             base = base.saturating_add(frag.length);
@@ -275,11 +368,25 @@ pub fn reassemble(
                     .selector
                     .as_deref()
                     .and_then(selector_aid)
-                    .and_then(|aid| after_aid_tag(&pieces.materialize(text), aid))
+                    .and_then(|aid| {
+                        let ends = aid_ends.get_or_insert_with(|| {
+                            pieces.charge(2 * (s_end - s_start));
+                            aid_tag_ends(text, s_start, s_end)
+                        });
+                        ends.get(aid.to_ascii_lowercase().as_bytes()).copied()
+                    })
+                    .and_then(|gt| pieces.position_after(gt))
                     .map(|p| p.saturating_add(frag.start))
                     .filter(|&p| p <= pieces.len);
             }
             pieces.insert(at.unwrap_or(pieces.len), (f_start, f_end));
+            if work.saturating_add(pieces.work.get()) > work_limit {
+                return Err(ReaderError::TooLarge);
+            }
+        }
+        work = work.saturating_add(pieces.work.get());
+        if work > work_limit {
+            return Err(ReaderError::TooLarge);
         }
         files.push(AssembledFile {
             start: skel.start,

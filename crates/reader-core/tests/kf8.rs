@@ -4,8 +4,9 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use reader_core::limits::MAX_KF8_FRAGMENTS;
 use reader_core::mobi::indx::{read_index, IndxHeader, Tagx};
 use reader_core::mobi::skeleton::{reassemble, Fragment, Skeleton};
 use reader_core::mobi::{fdst, indx};
@@ -554,6 +555,84 @@ fn kf8_fixtures() -> Vec<(String, Vec<u8>)> {
         }
     }
     out
+}
+
+#[test]
+fn kf8_many_bad_fragments_is_bounded() {
+    // One large skeleton without `aid` attributes, then thousands of fragments
+    // (half of them empty) whose insert positions all lie past the end of the
+    // file: each one falls back to the selector repair, which never matches.
+    let filler: String = (0..20_000).map(|i| format!("w{} ", i % 97)).collect();
+    let mut template = format!("<html><head><title>t</title></head><body><p>{filler}</p>");
+    for i in 0..4_000 {
+        if i % 2 == 0 {
+            template.push_str("[[]]");
+        } else {
+            template.push_str(&format!("[[<i>{i}</i>]]"));
+        }
+    }
+    template.push_str("</body></html>");
+    let mut b = Kf8Builder::new().file(&template);
+    b.compress = false;
+    b.per_record = 1_000;
+    b.frag_insert_override = Some(9_999_999_999);
+    let bytes = b.build();
+
+    let t = Instant::now();
+    let result = open_bytes("many-bad-frags.azw3", &bytes);
+    let elapsed = t.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "open took {elapsed:?} ({:?})",
+        result.as_ref().map(|_| ())
+    );
+    if let Ok(book) = result {
+        exercise(&book);
+    }
+}
+
+#[test]
+fn kf8_fragment_caps_and_work_budget() {
+    let text = vec![b'x'; 1 << 20];
+    let skel = |frag_count, length| Skeleton {
+        name: "S".into(),
+        frag_count,
+        start: 0,
+        length,
+    };
+    let frag = |insert_pos, length| Fragment {
+        insert_pos,
+        selector: None,
+        file_number: 0,
+        sequence: 0,
+        start: 0,
+        length,
+    };
+
+    // Empty fragments cost nothing in bytes but still count against the caps.
+    let empty = vec![frag(0, 0); MAX_KF8_FRAGMENTS + 1];
+    assert_eq!(
+        reassemble(&text, &[skel(1, 10)], &empty),
+        Err(ReaderError::TooLarge)
+    );
+    assert_eq!(
+        reassemble(&text, &[skel(MAX_KF8_FRAGMENTS + 1, 10)], &[frag(0, 0)]),
+        Err(ReaderError::TooLarge)
+    );
+
+    // Plausible insert positions in a long run of text without tags: every
+    // fragment scans the whole tag-boundary window both ways. The work budget
+    // stops it (Ok or TooLarge), instead of gigabytes of scanning.
+    let n = 50_000;
+    let frags: Vec<Fragment> = (0..n).map(|i| frag(300_000 + i, 1)).collect();
+    let t = Instant::now();
+    let result = reassemble(&text, &[skel(n, text.len() - n)], &frags);
+    let elapsed = t.elapsed();
+    assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    assert!(
+        matches!(result, Ok(_) | Err(ReaderError::TooLarge)),
+        "{result:?}"
+    );
 }
 
 #[test]

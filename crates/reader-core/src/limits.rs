@@ -16,3 +16,7 @@ pub const MAX_MOBI_TEXT: usize = 128 * 1024 * 1024;
 pub const MAX_MOBI_RECORD_OUT: usize = 64 * 1024;
 /// Maximum ratio between the declared MOBI text length and the file size.
 pub const MAX_MOBI_TEXT_RATIO: u64 = 64;
+/// Maximum number of KF8 fragments (FRAG entries, or fragments of one skeleton).
+pub const MAX_KF8_FRAGMENTS: usize = 100_000;
+/// Maximum number of KF8 skeletons (SKEL entries).
+pub const MAX_KF8_SKELETONS: usize = 100_000;
