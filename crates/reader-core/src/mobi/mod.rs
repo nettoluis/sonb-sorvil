@@ -3,12 +3,16 @@
 //! image records — is public so it can be reused (KF8, tests, tools).
 
 pub mod exth;
+pub mod fdst;
 pub mod headers;
 pub mod huffcdic;
+pub mod indx;
 pub(crate) mod kf8;
+pub(crate) mod kindle_links;
 pub(crate) mod mobi6;
 pub mod palmdoc;
 pub mod pdb;
+pub mod skeleton;
 pub mod trailing;
 
 use std::path::Path;
@@ -94,17 +98,31 @@ impl MobiFile {
     /// Decompresses `count` text records starting at `first` (absolute indices),
     /// stripping trailing entries first, and concatenates the raw bytes.
     pub fn decompress_records(&self, first: usize, count: usize) -> Result<Vec<u8>, ReaderError> {
-        let pd = &self.record0.palmdoc;
+        self.decompress_records_with(&self.record0, 0, first, count)
+    }
+
+    /// Like [`MobiFile::decompress_records`], but compression, trailing-entry
+    /// flags and HUFF/CDIC records come from `header`, whose record indices are
+    /// relative to record `base` (the KF8 header of a combo file; `base = 0`
+    /// for record 0). `first` is absolute.
+    pub fn decompress_records_with(
+        &self,
+        header: &Record0,
+        base: usize,
+        first: usize,
+        count: usize,
+    ) -> Result<Vec<u8>, ReaderError> {
+        let pd = &header.palmdoc;
         let declared = u64::from(pd.text_length);
         if declared > self.pdb.file_len().saturating_mul(MAX_MOBI_TEXT_RATIO)
             || declared > MAX_MOBI_TEXT as u64
         {
             return Err(malformed("implausible text length"));
         }
-        let flags = self.record0.mobi.extra_data_flags;
+        let flags = header.mobi.extra_data_flags;
         let mut huff = match pd.compression {
             compression::NONE | compression::PALMDOC => None,
-            compression::HUFF_CDIC => Some(self.load_huff()?),
+            compression::HUFF_CDIC => Some(self.load_huff(header, base)?),
             _ => return Err(ReaderError::UnsupportedFormat),
         };
         let mut text = Vec::with_capacity(usize::try_from(declared).unwrap_or(0));
@@ -125,11 +143,14 @@ impl MobiFile {
         Ok(text)
     }
 
-    fn load_huff(&self) -> Result<HuffCdic, ReaderError> {
-        let m = &self.record0.mobi;
-        let first = m.huff_record_offset as usize;
+    fn load_huff(&self, header: &Record0, base: usize) -> Result<HuffCdic, ReaderError> {
+        let m = &header.mobi;
+        let first = (m.huff_record_offset as usize).saturating_add(base);
         let count = m.huff_record_count as usize;
-        if first == 0 || count == 0 || first.saturating_add(count) > self.pdb.record_count() {
+        if m.huff_record_offset == 0
+            || count == 0
+            || first.saturating_add(count) > self.pdb.record_count()
+        {
             return Err(malformed("bad HUFF record range"));
         }
         let huff = self.pdb.record(first)?;
