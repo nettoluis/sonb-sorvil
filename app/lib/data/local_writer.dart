@@ -5,7 +5,8 @@ import '../core/hlc.dart';
 
 /// The single path for local (user-originated) writes: every row put through a
 /// [LocalTx] gets a fresh HLC `modified_at`, `dirty = true` and its `sync_error`
-/// cleared; after the transaction commits the sync scheduler is poked (debounced).
+/// cleared; after the transaction commits the sync scheduler is poked (debounced),
+/// unless the write asks not to (see [run]).
 class LocalWriter {
   LocalWriter(this.db, this.hlc, {this.onWrite});
 
@@ -15,9 +16,12 @@ class LocalWriter {
   /// Called after each commit (the sync scheduler's debounce).
   void Function()? onWrite;
 
-  Future<T> run<T>(Future<T> Function(LocalTx tx) body) async {
+  /// [scheduleSync] false: the rows are still stamped and dirty, but no sync is
+  /// scheduled; they go with the next one (for frequent, low-value writes such as
+  /// the reader position on every page turn).
+  Future<T> run<T>(Future<T> Function(LocalTx tx) body, {bool scheduleSync = true}) async {
     final result = await db.transaction(() => body(LocalTx(db, hlc)));
-    onWrite?.call();
+    if (scheduleSync) onWrite?.call();
     return result;
   }
 }

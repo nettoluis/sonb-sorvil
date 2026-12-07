@@ -115,6 +115,8 @@ class ShelfRepository {
   // ------------------------------------------------------------- e-book reader
 
   /// Debounced reader position (synced as `reader_locator` / `reader_progress`).
+  /// Runs on every page turn, so it does not schedule a sync of its own: the row
+  /// goes with the next one (the exit / pause checkpoint schedules it).
   Future<void> saveReaderPosition({
     required String userId,
     required String bookId,
@@ -127,7 +129,7 @@ class ShelfRepository {
     await tx.putUserBook(
       current.toCompanion(true).copyWith(readerLocator: Value(locator), readerProgress: Value(progress)),
     );
-  });
+  }, scheduleSync: false);
 
   /// Opening a book in the reader starts it: no entry or "want to read" becomes
   /// "reading" with `started_on` (kept if already set).

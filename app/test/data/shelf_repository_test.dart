@@ -1,4 +1,6 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sorvil/core/db/database.dart';
 import 'package:sorvil/data/books_repository.dart';
 import 'package:sorvil/domain/reading_status.dart';
 import 'package:sorvil/features/reader/reader_session.dart';
@@ -58,5 +60,31 @@ void main() {
       createdAt: 0,
     );
     expect((await d.shelf.getEntry(userA, bookId))!.currentPage, 80);
+  });
+
+  test('position_only_write_does_not_schedule_sync', () async {
+    await d.db.update(d.db.userBooks).write(const UserBooksCompanion(dirty: Value(false))); // as after a push
+    final stamp = (await d.shelf.getEntry(userA, bookId))!.modifiedAt;
+    final pokes = d.writes;
+
+    // Debounced position save (every page turn): stamped and dirty, no sync poke.
+    await d.shelf.saveReaderPosition(userId: userA, bookId: bookId, locator: loc, progress: 0.25);
+    expect(d.writes, pokes, reason: 'no sync request per page turn');
+    final saved = (await d.shelf.getEntry(userA, bookId))!;
+    expect((saved.readerLocator, saved.readerProgress), (loc, 0.25));
+    expect(saved.dirty, isTrue, reason: 'still pushed by the next sync');
+    expect(saved.modifiedAt, greaterThan(stamp));
+
+    // The exit / pause checkpoint does schedule the sync.
+    await d.shelf.recordReaderCheckpoint(
+      userId: userA,
+      bookId: bookId,
+      locator: loc,
+      progress: 0.25,
+      pages: 0,
+      date: '2026-12-07',
+      createdAt: 0,
+    );
+    expect(d.writes, pokes + 1);
   });
 }
